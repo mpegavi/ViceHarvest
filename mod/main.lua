@@ -4,6 +4,7 @@
 
 local data = require("data")
 local logic = require("logic")
+local diag = require("diag")
 
 local STORE_KEY = "viceharvest"
 local CAMP_OWNER = "ViceHarvest"
@@ -18,7 +19,7 @@ state.sightings = state.sightings or {}  -- 见过的活物
 local sightingMarkers = {}   -- 地图上那些动物点的标记 id
 
 local ui = { open = false, page = 1, region = 1, recipe = 1, dish = 1 }
-local PAGES = { "动物区域", "行囊", "烹饪", "营地", "发现", "日志", "设置" }
+local PAGES = { "动物区域", "行囊", "烹饪", "营地", "发现", "日志", "设置", "诊断" }
 
 -- ---- 日志 -------------------------------------------------------------------------------------
 -- 三处都写：ViceHook.log（排查用）、mod.log（本 mod 文件夹，跨会话）、游戏内的日志页。
@@ -704,6 +705,16 @@ local function drawWindow()
       refreshSightingMarkers()
       vh.notify("已恢复默认")
     end
+  elseif ui.page == 8 then
+    vh.ui.label("排查用：把这些状态记进日志")
+    vh.ui.separator()
+    for _, sw in ipairs(diag.switches) do
+      local v = cfgGet("diag", sw.key, true)
+      local nv = vh.ui.checkbox(sw.label, v)
+      if nv ~= v then cfgSet("diag", sw.key, nv) end
+    end
+    vh.ui.separator()
+    vh.ui.label("日志：mods\\scripts\\viceharvest\\mod.log")
   else
     vh.ui.label("最近的记录（同时写在 mod.log 和 ViceHook.log）")
     vh.ui.separator()
@@ -728,6 +739,9 @@ vh.on_frame(function()
   updateHeld()
   ensureBag()
   updateBag()
+
+  -- 诊断：把拾取/携带/物品交互的状态记进日志
+  diag.tick(logEvent)
 
   -- 动画播放时锁住游戏输入（mod 自己还能读到键）
   if vh.ticks() < animUntil then

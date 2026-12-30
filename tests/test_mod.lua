@@ -64,6 +64,17 @@ test("只按 Z 不会打开窗口", function()
   end
 end)
 
+test("诊断会记下背包里新增的物品", function()
+  fake.wardrobe = { "item_a" }
+  fake.load("mod")
+  fake.frame(70)                       -- 诊断每秒查一次
+  fake.wardrobe = { "item_a", "item_b" }
+  fake.frame(70)
+  local joined = table.concat(fake.file_logs, "\n")
+  ok(joined:find("背包多了物品", 1, true), "记下了新增物品")
+  ok(joined:find("item_b") or joined:find("0x"), "带上了物品的 hash")
+end)
+
 test("挎包会挂到背上", function()
   fake.load("mod")
   fake.models[401] = { name = "prop_am_bag_player_rucksack_leather_01a", kind = "object" }
