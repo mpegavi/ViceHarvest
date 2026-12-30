@@ -126,6 +126,13 @@ data.bag = {
   offset = { pos = { x = 0.0, y = -0.12, z = 0.0 }, rot = { x = 0.0, y = 0.0, z = 0.0 } },
 }
 
+-- 大型动物：打死后不能直接进包，得"扛"到加工点。
+-- 体型档 size >= big_size 的算大型（1 小 / 2 中 / 3 大）。
+data.big_size = 2
+
+-- 扛在背上时的位置微调（和挎包不是同一个位置）。
+data.carcass_offset = { pos = { x = 0.0, y = -0.1, z = 0.0 }, rot = { x = 0.0, y = 0.0, z = 0.0 } }
+
 -- 呼出窗口的快捷键预设（第一个是默认）。写进 config.ini 的 [keys] window。
 data.hotkey_presets = { "ctrl+shift+z", "ctrl+shift+h", "ctrl+alt+z", "f12", "f13" }
 

@@ -10,18 +10,20 @@ local STORE_KEY = "viceharvest"
 local CAMP_OWNER = "ViceHarvest"
 
 local state = vh.store.get(STORE_KEY) or {}
-state.items = state.items or {}      -- 背包里的食材（{ id, name, kind, grade, count }）
+state.items = state.items or {}      -- （旧）食材清单，现在动物不进包，留着以后用
+state.bag_stations = state.bag_stations or {} -- 包里的灶具（"grill" / "pot"）
 state.region = state.region or nil   -- 记住上次选的动物区域
 state.camp = state.camp or nil       -- 营地位置
 state.stations = state.stations or {} -- 摆好的灶台（{ id, x, y, z }）
 state.sightings = state.sightings or {} -- 见过的活物
 state.bag = state.bag or { x = 0.0, y = 0.0, z = 0.0, stowed = false } -- 挎包这个实物
 
-local ui = { open = false, page = 1, region = 1, station = 1, animal = 1 }
+local ui = { open = false, page = 1, region = 1, station = 1, stationInBag = 1, animal = 1 }
 local PAGES = { "动物区域", "行囊", "灶台", "营地", "发现", "日志", "设置", "诊断", "动物" }
 
 local processed = {}    -- 已经处理过的尸体
-local target = nil      -- 面前那具可以处理的尸体
+local target = nil      -- 面前那具可以扛的尸体
+local targetSpecies = nil
 local targetName = nil
 local prompt = nil      -- 当前提示 { id, label }
 local marker = nil      -- 地图路标（运行时）
@@ -30,6 +32,7 @@ local stationObjects = {} -- 灶台实体：{ obj = , def = , x, y, z }
 local foods = {}        -- 做好的菜（实体）：{ obj = , def = , name, grade, buffs }
 local bagPed = nil
 local animUntil = 0     -- 动画播放期间锁输入
+local carried = nil     -- 扛在背上的尸体：{ ped = , species = , grade = }
 local sightingMarkers = {}   -- 地图上那些动物点的标记 id
 local refreshSightingMarkers   -- 前向声明
 
@@ -192,8 +195,9 @@ local bagEntity = nil      -- 包这个道具
 local bagVehicle = nil     -- 装在哪辆车里
 local bagPed = nil         -- 挂在哪个角色身上
 
+-- 包能装几个灶具
 local function bagCapacity()
-  local n = tonumber(cfgGet("bag", "capacity", "8")) or 8
+  local n = tonumber(cfgGet("bag", "capacity", "1")) or 1
   return n
 end
 
@@ -201,12 +205,9 @@ local function bagVisible()
   return cfgGet("bag", "visible", true)
 end
 
--- 包里现在有多少份（食材 + 做好的菜）
+-- 包里装了多少件东西（灶具 + 还没吃的菜）
 local function bagCount()
-  local n = 0
-  for _, it in ipairs(state.items or {}) do n = n + (it.count or 1) end
-  n = n + #foods
-  return n
+  return #(state.bag_stations or {}) + #foods
 end
 
 local function bagCarried()
@@ -358,6 +359,28 @@ local function markRegion(index)
   vh.notify("已在地图标记：" .. r.name .. "（" .. r.note .. "）")
 end
 
+-- 大型动物：扛在背上，搬到加工点
+local function isBig(species)
+  return (species and species.size or 1) >= (tonumber(cfgGet("carry", "big_size", "2")) or 2)
+end
+
+local function shoulderCarcass(ped, species, grade)
+  local bone = attachToBone(ped, data.bag.bones, data.carcass_offset)
+  carried = { ped = ped, species = species, grade = grade, name = species.name, bone = bone }
+  processed[ped] = true
+  target = nil
+  logEvent("扛起了" .. species.name .. (bone and ("（" .. bone .. "）") or ""))
+  vh.notify("扛起了" .. species.name .. "，搬到灶台边")
+end
+
+-- 放下：尸体留在原地
+local function dropCarcass()
+  if not carried then return end
+  pcall(vh.native, "ENTITY::DETACH_ENTITY", carried.ped, true, true)
+  logEvent("放下了" .. carried.name)
+  carried = nil
+end
+
 -- ---- 猎物 -------------------------------------------------------------------------------------
 
 local function scanForCarcass()
@@ -377,33 +400,32 @@ local function scanForCarcass()
   if best == target then return end
   target = best
   targetName = nil
+  targetSpecies = nil
   if target then
     local model = vh.model_name(vh.model_key(target))
     local species = logic.species_for(data, model)
+    targetSpecies = species
     targetName = species and species.name or "猎物"
   end
 end
 
+-- 处理一具尸体：只有"原生拿不动的大动物"才由我们扛；小动物交给游戏自己的拾取。
 local function harvest()
   local ped = target
   if not ped then return end
-  processed[ped] = true
-  target = nil
   local model = vh.model_name(vh.model_key(ped))
   local species = logic.species_for(data, model)
   if not species then
-    logEvent("不能吃：" .. tostring(model))
-    vh.notify("这东西不能吃")
+    processed[ped] = true
+    target = nil
+    logEvent("不认识这个动物：" .. tostring(model))
     return
   end
-  if not bagNear(3) then
-    logEvent("包不在身边，收不了")
-    vh.notify("包不在身上（" .. bagWhere() .. "），先去拿包")
-    return
-  end
-  if bagCount() >= bagCapacity() then
-    logEvent("包满了（" .. bagCapacity() .. " 份），先去营地吃掉点东西")
-    vh.notify("包满了，先去营地吃点东西")
+  if not isBig(species) then
+    -- 小动物：游戏原生就能拾取，我们不插手（免得和游戏的提示打架）
+    processed[ped] = true
+    target = nil
+    logEvent("小动物交给游戏原生拾取：" .. species.name)
     return
   end
   local grade = logic.grade_for(species, {})
@@ -412,11 +434,9 @@ local function harvest()
     local ok, headshot = pcall(vh.native, "PED::_PED_WAS_KILLED_BY_HEADSHOT", ped)
     if ok and headshot then grade = logic.grade_for(species, { headshot = true }) end
   end
-  state.items = logic.add_ingredient(state.items, species, grade)
-  save()
-  logEvent("收取：" .. species.name .. " " .. logic.stars(grade))
-  vh.emit("viceharvest:harvested", { id = species.id, name = species.name, grade = grade })
-  vh.notify("获得 " .. species.name .. " " .. logic.stars(grade))
+  -- 大型：扛到身上，搬到加工点
+  shoulderCarcass(ped, species, grade)
+  vh.emit("viceharvest:shouldered", { id = species.id, name = species.name, grade = grade })
 end
 
 -- ---- 灶台（烧烤架 / 锅） -----------------------------------------------------------------------
@@ -467,6 +487,59 @@ local function ensureStations()
       end
     end
   end
+end
+
+-- 把一个灶具收进包（从世界里收起来）
+local function packStation(station)
+  if #state.bag_stations >= bagCapacity() then
+    logEvent("包满了，装不下")
+    vh.notify("包满了，装不下更多灶具")
+    return
+  end
+  for i, st in ipairs(stationObjects) do
+    if st == station then
+      vh.delete_entity(st.obj)
+      table.remove(stationObjects, i)
+      break
+    end
+  end
+  for i, s2 in ipairs(state.stations) do
+    if s2.id == station.def.id and math.abs(s2.x - station.x) < 0.6 and math.abs(s2.y - station.y) < 0.6 then
+      table.remove(state.stations, i)
+      break
+    end
+  end
+  state.bag_stations[#state.bag_stations + 1] = station.def.id
+  save()
+  logEvent("收起" .. station.def.name)
+  vh.notify("把" .. station.def.name .. "收进包里了")
+end
+
+-- 从包里把灶具拿出来，在面前支起
+local function unpackStation(index)
+  local id = state.bag_stations[index or ui.stationInBag]
+  if not id then return end
+  local def = stationDef(id)
+  if not def then return end
+  local key = vh.find_model(def.model) or (def.alt_model and vh.find_model(def.alt_model))
+  if not key then
+    vh.notify("没有这个模型：" .. def.model)
+    return
+  end
+  local at = inFront(2.0)
+  local obj = vh.spawn_object(key, at)
+  if not obj then
+    vh.notify("支不起来")
+    return
+  end
+  vh.entity_owner(obj, CAMP_OWNER)
+  vh.native("OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY", obj, true, true)
+  stationObjects[#stationObjects + 1] = { obj = obj, def = def, x = at.x, y = at.y, z = at.z }
+  state.stations[#state.stations + 1] = { id = def.id, x = at.x, y = at.y, z = at.z }
+  table.remove(state.bag_stations, index or ui.stationInBag)
+  save()
+  logEvent("支起了" .. def.name)
+  vh.notify("支起了" .. def.name)
 end
 
 local function nearestStation(radius)
@@ -576,38 +649,35 @@ local function bestIngredient()
   return best
 end
 
--- 在灶台边烹饪：消耗一份食材，几秒后灶台上出现一道做好的菜
+-- 在灶台边烹饪：用的是扛在身上的那具尸体（动物不进包）
 local function cookAt(station)
   local def = station.def
-  local ing = bestIngredient()
-  if not ing then
-    logEvent("没有食材")
-    vh.notify("包里没有食材")
+  if not carried then
+    logEvent("没有可烤的东西")
+    vh.notify("没有肉：去扛一只大型动物（小动物走游戏原生拾取）")
     return
   end
-  if not bagNear(4) then
-    logEvent("包不在灶台旁边")
-    vh.notify("包不在旁边（" .. bagWhere() .. "），先把包拿过来")
-    return
-  end
-  logic.consume_one(state.items, ing)
-  save()
+  local sp, grade = carried.species, carried.grade
+  -- 尸体用掉了
+  pcall(vh.native, "ENTITY::DETACH_ENTITY", carried.ped, true, true)
+  vh.delete_entity(carried.ped)
+  carried = nil
   holdProp(def.utensil, def.seconds * 1000)
   if playAnim(def.anim, true) then animUntil = vh.ticks() + def.seconds * 1000 end
-  logEvent("开始烹饪：" .. def.verb .. ing.name)
-  vh.notify("开始烹饪：" .. def.verb .. ing.name)
+  local name = def.verb .. sp.name
+  logEvent("开始烹饪：" .. name)
+  vh.notify("开始烹饪：" .. name)
   vh.after(def.seconds * 1000, function()
     stopAnim(def.anim)
-    local name = def.verb .. ing.name
     local key = vh.find_model(def.food_model)
     local obj = key and vh.spawn_object(key, { x = station.x, y = station.y, z = station.z }) or nil
     if obj then vh.entity_owner(obj, CAMP_OWNER) end
     foods[#foods + 1] = {
-      obj = obj, def = def, name = name, grade = ing.grade or 1,
+      obj = obj, def = def, name = name, grade = grade,
       buffs = def.buffs, x = station.x, y = station.y, z = station.z,
     }
-    logEvent("做好了：" .. name .. " " .. logic.stars(ing.grade or 1))
-    vh.notify("做好了：" .. name .. " " .. logic.stars(ing.grade or 1) .. "（靠近它按 E 吃）")
+    logEvent("做好了：" .. name .. " " .. logic.stars(grade))
+    vh.notify("做好了：" .. name .. " " .. logic.stars(grade) .. "（靠近它按 E 吃）")
   end)
 end
 
@@ -705,24 +775,45 @@ local function drawWindow()
     if r then vh.ui.label(r.note) end
     if vh.ui.button("在地图上标记") then markRegion() end
   elseif ui.page == 2 then
-    vh.ui.label("包（" .. bagWhere() .. "）：" .. bagCount() .. "/" .. bagCapacity() .. " 份")
-    vh.ui.label("食材：" .. itemsLabel())
+    vh.ui.label("包（" .. bagWhere() .. "）：" .. bagCount() .. "/" .. bagCapacity() .. " 件")
+    if #state.bag_stations == 0 then
+      vh.ui.label("包里：空（灶具在「灶台」页摆出来、靠近按 E 收起）")
+    else
+      local parts = {}
+      for _, id in ipairs(state.bag_stations) do
+        local d = stationDef(id)
+        parts[#parts + 1] = d and d.name or id
+      end
+      vh.ui.label("包里的灶具：" .. table.concat(parts, "、"))
+    end
     vh.ui.separator()
     if #foods == 0 then
-      vh.ui.label("没有做好的菜（去灶台边烤一烤）")
+      vh.ui.label("灶台旁没有做好的菜")
     else
       local names = {}
       for i, f in ipairs(foods) do names[i] = f.name .. " " .. logic.stars(f.grade) end
-      vh.ui.list("做好的菜（到灶台边按 E 吃）", names, 1)
+      vh.ui.list("灶台旁的菜（到跟前按 E 吃）", names, 1)
     end
   elseif ui.page == 3 then
     local names = {}
     for i, s in ipairs(data.stations) do names[i] = s.name end
-    ui.station = vh.ui.list("灶台", names, ui.station)
+    ui.station = vh.ui.list("灶台（摆出来 / 收进包）", names, ui.station)
     local s = data.stations[ui.station]
-    if s then vh.ui.label("摆好后靠近它、有食材时按 E 就能" .. s.verb) end
+    if s then vh.ui.label("靠近它：扛着猎物按 E 就" .. s.verb .. "；空手按 E 收进包") end
     if vh.ui.button("在面前摆一个") then placeStation(ui.station) end
-    vh.ui.label("已摆 " .. tostring(#state.stations) .. " 个灶台")
+    vh.ui.label("已摆 " .. tostring(#state.stations) .. " 个，包里 " .. tostring(#state.bag_stations) .. " 个")
+    if #state.bag_stations > 0 then
+      local bagNames = {}
+      for i, id in ipairs(state.bag_stations) do
+        local d = stationDef(id)
+        bagNames[i] = d and d.name or id
+      end
+      ui.stationInBag = vh.ui.list("包里的灶具（回车支起）", bagNames, 0)
+      if ui.stationInBag and ui.stationInBag > 0 then
+        unpackStation(ui.stationInBag)
+        ui.stationInBag = 1
+      end
+    end
   elseif ui.page == 4 then
     vh.ui.label(state.camp and "营地：已支起" or "营地：还没支")
     if not state.camp and vh.ui.button("支起营地") then buildCamp() end
@@ -919,18 +1010,29 @@ vh.on_frame(function()
   if food then
     label = "吃 " .. food.name
     action = "eat"
+  elseif carried then
+    if station then
+      label = station.def.verb .. carried.name
+      action = "cook"
+    else
+      label = "放下" .. carried.name
+      action = "drop"
+    end
+  elseif station then
+    label = "收起" .. station.def.name
+    action = "pack"
+  elseif #state.bag_stations > 0 then
+    local def = stationDef(state.bag_stations[1])
+    label = "支起" .. (def and def.name or "灶具")
+    action = "unpack"
   elseif bagVehicle and bagNear(5) then
     label = "从后备箱拿包"
     action = "bagtake"
-  elseif station and #(state.items or {}) > 0 then
-    local ing = bestIngredient()
-    label = station.def.verb .. (ing and ("（" .. ing.name .. "）") or "")
-    action = "cook"
   elseif bagCarried() and nearestVehicle() then
     label = "把包放进后备箱"
     action = "bagstow"
-  elseif target then
-    label = "处理猎物（" .. (targetName or "猎物") .. "）"
+  elseif target and targetSpecies and isBig(targetSpecies) then
+    label = "扛起" .. (targetName or "猎物")
     action = "harvest"
   end
   if label then
@@ -945,10 +1047,16 @@ vh.on_frame(function()
       vh.hud.clear(p.id, "prompt")
       if action == "eat" then
         eatFood(food)
-      elseif action == "bagtake" then
-        takeBag()
       elseif action == "cook" then
         cookAt(station)
+      elseif action == "drop" then
+        dropCarcass()
+      elseif action == "pack" then
+        packStation(station)
+      elseif action == "unpack" then
+        unpackStation(1)
+      elseif action == "bagtake" then
+        takeBag()
       elseif action == "bagstow" then
         stowBag()
       elseif action == "harvest" then
@@ -1012,13 +1120,18 @@ if vh.has("page") then
 end
 
 -- 调试用的事件接口：控制台或其他 mod 发 "viceharvest.dev" 就能触发动作。
--- { cmd = "mark" | "station" | "camp" | "cook" | "eat" | "harvest" | "spawn", index = n, model = "模型名" }
+-- { cmd = "mark" | "station" | "pack" | "unpack" | "camp" | "cook" | "eat" | "harvest" | "drop" | "spawn", index = n, model = "模型名" }
 vh.on("viceharvest.dev", function(_, v)
   if type(v) ~= "table" then return end
   local cmd = v.cmd
   if cmd == "mark" then markRegion(v.index)
   elseif cmd == "station" then placeStation(v.index)
   elseif cmd == "camp" then buildCamp()
+  elseif cmd == "pack" then
+    local st = nearestStation(6)
+    if st then packStation(st) else vh.notify("附近没有灶台") end
+  elseif cmd == "unpack" then unpackStation(v.index or 1)
+  elseif cmd == "drop" then dropCarcass()
   elseif cmd == "bagstow" then stowBag()
   elseif cmd == "bagon" then takeBag()
   elseif cmd == "uncamp" then removeCamp()
@@ -1043,5 +1156,9 @@ vh.on_unload(function()
   stationObjects = {}
   for _, f in ipairs(foods) do if f.obj then vh.delete_entity(f.obj) end end
   foods = {}
+  if carried then
+    pcall(vh.native, "ENTITY::DETACH_ENTITY", carried.ped, true, true)
+    carried = nil
+  end
   clearBag()
 end)

@@ -39,6 +39,16 @@ local function spawnDeer()
   return found
 end
 
+local function spawnRabbit()
+  fake.models[103] = { name = "crm_rabbit_cottontaileastern_m_00", kind = "ped" }
+  dev('{"cmd":"spawn","model":"crm_rabbit_cottontaileastern_m_00"}')
+  local found
+  for _, e in ipairs(fake.entities) do
+    if e.kind == "ped" and e.model == 103 then found = e end
+  end
+  return found
+end
+
 test("Ctrl+Shift+Z 呼出窗口", function()
   fake.load("mod")
   fake.key("CTRL", true)
@@ -105,29 +115,13 @@ test("挎包会挂到背上", function()
   ok(attached, "背包挂上了")
 end)
 
-test("包满了就收不了", function()
-  fake.files["config.ini"] = "[bag]\ncapacity = 1\n"
+test("小动物不出我们的提示，交给游戏原生拾取", function()
   fake.load("mod")
-  fake.models[101] = { name = "crm_deer_whitetailed_m_00", kind = "ped" }
-  local animal = spawnDeer()
-  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal end
-  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal end
+  local small = spawnRabbit()
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == small end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == small end
   fake.frame(25)
-  local id = promptId()
-  ok(id ~= nil, "有提示")
-  fake.pressed_prompt = id
-  fake.frame(1)
-  eq(#((stored().items or {})), 1, "收到了第一份")
-  -- 第二只：包满了
-  local animal2 = spawnDeer()
-  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal or p == animal2 end
-  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal or p == animal2 end
-  fake.frame(25)
-  local id2 = promptId()
-  ok(id2 ~= nil, "第二只也有提示")
-  fake.pressed_prompt = id2
-  fake.frame(1)
-  eq(#((stored().items or {})), 1, "包满了，没收第二份")
+  eq(promptId(), nil, "我们不出提示，游戏的原生提示留着")
 end)
 
 test("mod 能加载，不报错", function()
@@ -146,27 +140,21 @@ test("选区域会在地图上放路标，并记住", function()
   eq(n, 1, "地图上有一个标记")
 end)
 
-test("靠近死动物会出提示，按下就收到背包", function()
+test("大型动物扛在背上（不进包）", function()
   fake.load("mod")
-  local animal = spawnDeer()
-  ok(animal ~= nil, "生成了鹿")
-  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(ped) return ped == animal end
-  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(ped) return ped == animal end
-
-  fake.frame(25)          -- 扫描器每 300ms 跑一次
+  local big = spawnDeer()
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == big end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == big end
+  fake.frame(25)
   local id = promptId()
-  ok(id ~= nil, "出现了处理提示")
-
+  ok(id ~= nil, "有提示")
   fake.pressed_prompt = id
   fake.frame(1)
-  local st = stored()
-  ok(st and st.items and st.items[1], "进了背包")
-  eq(st.items[1].id, "deer", "是鹿肉")
-  eq(st.items[1].count, 1, "一块")
-  eq(st.items[1].grade, 2, "两星")
+  local joined = table.concat(fake.file_logs, "\n")
+  ok(joined:find("扛起了鹿肉", 1, true), "扛起来了")
 end)
 
-test("不能吃的动物不给食材", function()
+test("不认识/不能吃的动物不出提示", function()
   fake.load("mod")
   fake.models[102] = { name = "crm_dog_boxer_m_00", kind = "ped" }
   dev('{"cmd":"spawn","model":"crm_dog_boxer_m_00"}')
@@ -174,15 +162,10 @@ test("不能吃的动物不给食材", function()
   for _, e in ipairs(fake.entities) do
     if e.kind == "ped" and e.model == 102 then animal = e end
   end
-  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(ped) return ped == animal end
-  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(ped) return ped == animal end
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal end
   fake.frame(25)
-  local id = promptId()
-  ok(id ~= nil, "也有提示")
-  fake.pressed_prompt = id
-  fake.frame(1)
-  local st = stored()
-  ok(not (st and st.items and st.items[1]), "背包还是空的")
+  eq(promptId(), nil, "狗没有提示")
 end)
 
 test("支起营地会摆出道具", function()
@@ -223,60 +206,44 @@ test("见过的动物按物种记，地图上一个物种一个点", function()
   eq(n, 1, "地图上只有一个点")
 end)
 
-test("完整的流程：打猎 → 灶台 → 烤 → 吃", function()
+test("完整的流程：扛猎物 → 灶台 → 烤 → 吃", function()
   fake.load("mod")
-  -- 营地道具
-  fake.models[201] = { name = "prop_am_camping_stove_01a", kind = "object" }
-  fake.models[202] = { name = "prop_am_firepit_05a", kind = "object" }
-  fake.models[203] = { name = "prop_am_firewood_pile_01a", kind = "object" }
-  -- 灶台与做好的菜
   fake.models[301] = { name = "prop_am_charcoal_bbq_fireking_01a", kind = "object" }
   fake.models[302] = { name = "prop_am_spatula_01a", kind = "object" }
   fake.models[303] = { name = "prop_am_plate_food_01a", kind = "object" }
-  -- 动物
-  local animal = spawnDeer()
-  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal end
-  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal end
-  -- 动画字典
   fake.anims[joaat("ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base")] = true
   fake.anims[joaat("ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base")] = true
-  -- 记下回血前后的差别
+  local animal = spawnDeer()          -- 鹿＝大型，要扛
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal end
   local health = 100
   fake.natives["ENTITY::GET_ENTITY_HEALTH"] = function() return health end
   fake.natives["ENTITY::SET_ENTITY_HEALTH"] = function(_, v) health = v end
 
-  -- 1. 打死并收取
+  -- 1. 打死，扛起来
   fake.frame(25)
   local id = promptId()
   ok(id ~= nil, "有提示")
   fake.pressed_prompt = id
   fake.frame(1)
-  local st = stored()
-  eq(st.items[1].id, "deer", "收到鹿肉")
+  ok(table.concat(fake.file_logs, "\n"):find("扛起了鹿肉", 1, true), "扛起了鹿肉")
 
-  -- 2. 摆一个烧烤架
+  -- 2. 摆一个烧烤架，扛着烤
   dev('{"cmd":"station","index":1}')
-  ok(#fake.spawned >= 1, "摆出了灶台")
-  eq(stored().stations[1].id, "grill", "记下了灶台")
-
-  -- 3. 在灶台边烤
   dev('{"cmd":"cook"}')
-  eq(#(stored().items or {}), 0, "材料被扣掉了")
   local cookCall
   for _, c in ipairs(fake.calls) do
     if c.name == "TASK::PLAY_ENTITY_SCRIPTED_ANIM" then cookCall = c end
   end
-  ok(cookCall ~= nil, "烹饪调了播动画的 native")
+  ok(cookCall ~= nil, "调了播动画的 native")
   local cookBuf = cookCall.args[2]
   eq(cookBuf:u32(0x08), joaat("ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base"), "播的是烧烤动画")
-  eq(cookBuf:u32(0x0C), joaat("base"), "clip base")
   eq(cookBuf:i64(0x40), 0, "全身（槽位 0）")
   eq(cookBuf:i64(0x38), 3, "循环 + 停在最后一帧")
+  fake.frame(400)
+  ok(table.concat(fake.file_logs, "\n"):find("做好了：烤鹿肉", 1, true), "烤好了")
 
-  fake.frame(400)          -- 烤 5 秒
-  local foods = 0
-  for _, f in ipairs(fake.foods or {}) do foods = foods + 1 end
-  -- 做好的菜是实体，用行囊页的计数代替：吃一次看 buff
+  -- 3. 吃
   local before = health
   dev('{"cmd":"eat"}')
   ok(health > before, "吃下去血量涨了")
@@ -284,8 +251,20 @@ test("完整的流程：打猎 → 灶台 → 烤 → 吃", function()
   for _, c in ipairs(fake.calls) do
     if c.name == "TASK::PLAY_ENTITY_SCRIPTED_ANIM" then eatCall = c end
   end
-  ok(eatCall ~= nil, "吃的时候调了播动画的 native")
   local eatBuf = eatCall.args[2]
   eq(eatBuf:u32(0x08), joaat("ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base"),
      "播的是吃东西的动画")
+end)
+
+test("灶台可以收进包，再从包里支起", function()
+  fake.load("mod")
+  fake.models[301] = { name = "prop_am_charcoal_bbq_fireking_01a", kind = "object" }
+  dev('{"cmd":"station","index":1}')
+  eq(#(stored().stations or {}), 1, "摆了一个")
+  dev('{"cmd":"pack"}')
+  eq(#(stored().stations or {}), 0, "从世界里收走了")
+  eq(#(stored().bag_stations or {}), 1, "进了包")
+  dev('{"cmd":"unpack","index":1}')
+  eq(#(stored().bag_stations or {}), 0, "从包里拿出来了")
+  eq(#(stored().stations or {}), 1, "又摆在世界里了")
 end)
