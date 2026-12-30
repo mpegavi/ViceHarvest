@@ -1,0 +1,140 @@
+# ViceHarvest 营地
+
+GTA VI 的「打猎 → 烹饪 → 进食」mod，基于 **ViceHook** 的 Lua mod（不需要 ViceMenu，也不需要 VISE）。
+
+- 地图上选动物区域 → 放路标 → 自己找过去
+- 靠近打死的动物出现「处理猎物」按钮 → 尸体变成食材（按物种/体型给 1~3 星）
+- 支起营地（露营炉、火堆、柴堆）→ 在营地旁烹饪 → 吃下 → 回血 / 回体力 / 充专注
+
+当前是 **0.1.0 最小闭环**，用来在游戏里验证流程。
+
+## 安装
+
+1. 装好 ViceHook（`ViceHook.dll` + `ViceLua.asi`，或装了 ViceMenu 也行）。
+2. 把 `mod/` 整个复制到 `mods\scripts\viceharvest\`，即：
+   ```
+   mods\scripts\viceharvest\main.lua
+   mods\scripts\viceharvest\data.lua
+   mods\scripts\viceharvest\logic.lua
+   mods\scripts\viceharvest\manifest.ini
+   ```
+3. 进游戏（或菜单里 Reload Lua mods）。`ViceHook.log` 里应有这个 mod 加载的记录。
+
+## 使用
+
+- **F12 / F13**（或 ViceMenu > Lua mods > ViceHarvest）打开「ViceHarvest 营地」窗口：
+  - **动物区域**：选一个生态区，点「在地图上标记」→ 地图上放一个路标（只放路标，不会传送）
+  - **行囊**：看食材、选菜、点「吃下」
+  - **烹饪**：选配方、点「烹饪」（需要先在营地 6 米内）
+  - **营地**：支起营地 / 拆掉营地
+  - **发现**：见过的动物（物种、数量、离你多远），可一键清空
+  - **日志**：看最近的记录（同一份内容也在 `mod.log` 和 `ViceHook.log` 里）
+  - **设置**：扫描半径、地图动物点、HUD 状态、写 mod.log、爆头加品质，以及「恢复默认」
+- 走近**打死的动物**（12 米内）会出现游戏原生提示「处理猎物（鹿肉）」→ 按提示键收取。
+- 烹饪时手里会拿**锅铲**（`prop_am_spatula_01a`），吃饭时手里会拿**做好的那道菜**（烤肉→三明治、炭火大餐→汉堡、鳄鱼杂炖→碗），吃完自动收走。
+- 左上角显示当前目标和营地状态。
+
+### 配方（首版）
+
+| 菜 | 材料 | 效果（★1 基准） |
+|---|---|---|
+| 烤肉 | 任意肉 ×1 | 回血 30、回体力 25 |
+| 炭火大餐 | ★2 以上的肉 ×1 | 回血 60、回体力 45、专注 30 |
+| 鳄鱼杂炖 | 鳄鱼肉 ×1 | 回血 45、专注 50 |
+
+吃下后效果按用掉的食材里**最低品质**放大：★1 ×1.0、★2 ×1.4、★3 ×1.8。
+
+### 调试接口（测试流程用）
+
+别的 mod 或 ViceHook 控制台可以发事件 `viceharvest.dev`：
+
+```json
+{ "cmd": "mark", "index": 1 }                        -- 选区域并放路标
+{ "cmd": "spawn", "model": "crm_deer_whitetailed_m_00" }  -- 面前生成一只动物
+{ "cmd": "camp" }                                    -- 支起营地
+{ "cmd": "cook", "index": 1 }                        -- 做第 1 个配方
+{ "cmd": "eat", "index": 1 }                         -- 吃第 1 道菜
+```
+
+控制台里大致是 `vh.emit("viceharvest.dev", {cmd="spawn", model="crm_deer_whitetailed_m_00"})` 这样的写法（以 ViceHook 控制台为准）。
+
+## 设置（config.ini）
+
+「设置」页改的东西存在 `mods\scripts\viceharvest\config.ini`（`vh.config`），改完立即生效：
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `[scan] radius` | `120` | 动物扫描半径（60 / 120 / 200 米） |
+| `[map] animal_points` | `1` | 地图上给每个见过的物种放一个橙点 |
+| `[hud] status` | `1` | 左上角状态文字 |
+| `[log] file` | `1` | 写 `mod.log`（`ViceHook.log` 和游戏内日志页照旧） |
+| `[quality] headshot` | `0` | 爆头把品质提一档；用的 native 没在游戏里核实过，默认关 |
+
+删掉 `config.ini` 或点「恢复默认设置」就回到默认值。
+
+## 升级
+
+- **游戏里**：ViceMenu > **Mods** > **ViceHarvest** > **检查新版本**。`manifest.ini` 里写了 `repo = mpegavi/ViceHarvest`，
+  ViceHook 会去 GitHub 看这个仓库的最新 Release，然后装它。
+- **手动**：从 Releases 下 `viceharvest-<版本>.zip`，解压到加载器的 `mods` 文件夹（或用 ViceHook 的 `install.bat -Mod <zip>`）。
+  zip 里是 `scripts/viceharvest/...`，和安装后的目录一样；你的 `store.json` / `config.ini` / `mod.log` 不会被覆盖。
+
+## 发布（维护者）
+
+```
+sh tools/package.sh          # 跑测试，然后打包 dist/viceharvest-<版本>.zip
+```
+
+推一个 `v0.1.1` 这样的 tag，GitHub Actions（`.github/workflows/release.yml`）就会在 Ubuntu 上跑测试、打包，并把 zip 挂到 Release 上。
+
+## 地图上的标记
+
+全是 **mod 自己标的**（`vh.marker_add`），不碰游戏自己的标记；mod 关闭/重载就没了：
+
+| 标记 | 样子 | 含义 |
+|---|---|---|
+| 区域路标 | 蓝色 waypoint | 你在「动物区域」页选的那块地 |
+| 动物点 | 橙色 objective | **每个物种一个点**（不是每只动物一个），位置是最近一次看到它的地方 |
+
+- 扫描范围 120 米，每 2 秒一次；同一个物种 40 米内算同一只，所以计数是"附近几只"
+- 地图上**不显示物种名**：游戏的路标文字只认它自己的文字标签（`vh.marker_name` 传的是标签键），所以名字列在「发现」页和左上角 HUD（"附近见过：鹿肉 84 米"）
+
+## 日志
+
+三处都有：
+
+| 位置 | 内容 | 跨会话 |
+|---|---|---|
+| 游戏内「日志」页 | 最近 15 条，带时间（`HH:MM:SS`） | 否（本次运行） |
+| `mods\scripts\viceharvest\mod.log` | `vh.log_file` 写的完整流水，带日期时间 | 是 |
+| `mods\ViceHook.log` | `vh.log` 写的排查信息，和别的 mod 混在一起 | 是 |
+
+记的事件：地图标记、收取食材（含品质）、不能吃的动物、支起/拆掉营地、材料不够、没有营地、开始烹饪、做好、吃下（附回血/体力/专注数值）、动画没播成、道具挂到哪根骨头、专注 buff 的前后数值。
+
+## 离线测试
+
+需要 Lua 5.4（macOS：`brew install lua@5.4`）：
+
+```
+lua5.4 tools/test.lua
+```
+
+测试用的是 ViceHook 仓库自带的 `fake-game.lua`（`tools/` 下），会在不启动游戏的情况下检查：
+区域/路标、死动物检测与提示、收取入背包、营地生成、配方消耗、吃下回血、动画调用等（17 项全部通过）。
+
+## 进游戏后要验证的点（还没在真机上跑过）
+
+1. `vh.nearby("ped", ...)` + `ENTITY::GET_IS_ANIMAL` + `ENTITY::IS_ENTITY_DEAD` 能不能稳定拿到打死的动物
+2. `vh.hud.prompt` 提示显示与按键响应
+3. 露营道具模型 `prop_am_camping_stove_01a` / `prop_am_firepit_05a` / `prop_am_firewood_pile_01a` 能否生成并落地（`PLACE_OBJECT_ON_GROUND_PROPERLY` 参数）
+4. 动画：烧烤用 `ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base`（clip `base`，男性专属），吃东西用 `ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base`（clip `base`）。ViceHook 文档有过“说在播但看不到动”的先例，要实测；女性吃东西有 `female_a` 变体可换
+5. 专注 buff 的两个 native `PLAYER::VI_GET_PLAYER_SPECIAL_ABILITY_AMOUNT` / `PLAYER::VI_CHARGE_SPECIAL_ABILITY` 参数含义（目前传的是 ability=0、amount=数值、true、true），日志里会记 `focus buff: before=...`
+6. 路标 `vh.marker_add({x,y,z}, "waypoint")` 的位置是否落在地图上
+7. **手上的道具**：`GET_ENTITY_BONE_INDEX_BY_NAME` 的手骨名（候选 `SKEL_R_HAND` / `SKEL_Hand_R` / `SKEL_R_Hand` / `SKEL_R_FOREARM` / `SKEL_L_HAND`）在 1.0.2.1 上叫哪个；`ATTACH_ENTITY_TO_ENTITY` 的偏移（改 `mod/data.lua` 里的 `hand_offset`）；查不到手骨时代码会退化成“道具摆在身前”，日志里会写明
+
+## 还没做（后续）
+
+- 爆头/击杀方式影响品质（`_PED_WAS_KILLED_BY_HEADSHOT` 置信度 "guide"，默认没开）
+- 分解成肉/皮/骨多件产物、更多物种和配方
+- 女性烹饪动画（游戏数据里烧烤只有 `male_a`）
+- 手持道具用不同模型（现在按菜名固定一个模型）

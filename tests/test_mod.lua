@@ -1,0 +1,207 @@
+-- 跑整个 mod 的测试（用 ViceHook 的假游戏）。离线跑：lua tools/test.lua
+
+-- 与 ViceHook 一样的 joaat（测试里没有 vh，自己算一遍）。
+local function joaat(s)
+  local h = 0
+  for c in s:lower():gmatch(".") do
+    h = (h + c:byte()) & 0xFFFFFFFF
+    h = (h + (h << 10)) & 0xFFFFFFFF
+    h = h ~ (h >> 6)
+  end
+  h = (h + (h << 3)) & 0xFFFFFFFF
+  h = h ~ (h >> 11)
+  return (h + (h << 15)) & 0xFFFFFFFF
+end
+
+local function dev(json)
+  fake.event("viceharvest.dev", json)
+  fake.frame(1)
+end
+
+local function stored()
+  return (fake.storeTable or {}).viceharvest
+end
+
+local function promptId()
+  for id, h in pairs(fake.hud) do
+    if h.kind == "prompt" then return id end
+  end
+  return nil
+end
+
+local function spawnDeer()
+  fake.models[101] = { name = "crm_deer_whitetailed_m_00", kind = "ped" }
+  dev('{"cmd":"spawn","model":"crm_deer_whitetailed_m_00"}')
+  for _, e in ipairs(fake.entities) do
+    if e.kind == "ped" and e.model == 101 then return e end
+  end
+  return nil
+end
+
+test("mod 能加载，不报错", function()
+  fake.load("mod")
+  ok(fake.storeTable ~= nil, "store 在")
+end)
+
+test("选区域会在地图上放路标，并记住", function()
+  fake.load("mod")
+  dev('{"cmd":"mark","index":2}')
+  local st = stored()
+  ok(st ~= nil, "写进了存档")
+  eq(st.region, "buckskin", "记住区域")
+  local n = 0
+  for _ in pairs(fake.markers) do n = n + 1 end
+  eq(n, 1, "地图上有一个标记")
+end)
+
+test("靠近死动物会出提示，按下就收到背包", function()
+  fake.load("mod")
+  local animal = spawnDeer()
+  ok(animal ~= nil, "生成了鹿")
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(ped) return ped == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(ped) return ped == animal end
+
+  fake.frame(25)          -- 扫描器每 300ms 跑一次
+  local id = promptId()
+  ok(id ~= nil, "出现了处理提示")
+
+  fake.pressed_prompt = id
+  fake.frame(1)
+  local st = stored()
+  ok(st and st.items and st.items[1], "进了背包")
+  eq(st.items[1].id, "deer", "是鹿肉")
+  eq(st.items[1].count, 1, "一块")
+  eq(st.items[1].grade, 2, "两星")
+end)
+
+test("不能吃的动物不给食材", function()
+  fake.load("mod")
+  fake.models[102] = { name = "crm_dog_boxer_m_00", kind = "ped" }
+  dev('{"cmd":"spawn","model":"crm_dog_boxer_m_00"}')
+  local animal
+  for _, e in ipairs(fake.entities) do
+    if e.kind == "ped" and e.model == 102 then animal = e end
+  end
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(ped) return ped == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(ped) return ped == animal end
+  fake.frame(25)
+  local id = promptId()
+  ok(id ~= nil, "也有提示")
+  fake.pressed_prompt = id
+  fake.frame(1)
+  local st = stored()
+  ok(not (st and st.items and st.items[1]), "背包还是空的")
+end)
+
+test("支起营地会摆出道具", function()
+  fake.load("mod")
+  fake.models[201] = { name = "prop_am_camping_stove_01a", kind = "object" }
+  fake.models[202] = { name = "prop_am_firepit_05a", kind = "object" }
+  fake.models[203] = { name = "prop_am_firewood_pile_01a", kind = "object" }
+  dev('{"cmd":"camp"}')
+  local st = stored()
+  ok(st and st.camp, "营地记住了")
+  eq(#fake.spawned, 3, "摆了三件道具")
+end)
+
+test("没材料做不了菜", function()
+  fake.load("mod")
+  fake.models[201] = { name = "prop_am_camping_stove_01a", kind = "object" }
+  fake.models[202] = { name = "prop_am_firepit_05a", kind = "object" }
+  fake.models[203] = { name = "prop_am_firewood_pile_01a", kind = "object" }
+  dev('{"cmd":"camp"}')
+  dev('{"cmd":"cook","index":1}')
+  local st = stored()
+  eq(#(st.dishes or {}), 0, "没有菜")
+end)
+
+test("见过的动物按物种记，地图上一个物种一个点", function()
+  fake.load("mod")
+  fake.models[101] = { name = "crm_deer_whitetailed_m_00", kind = "ped" }
+  dev('{"cmd":"spawn","model":"crm_deer_whitetailed_m_00"}')
+  local animal
+  for _, e in ipairs(fake.entities) do
+    if e.kind == "ped" and e.model == 101 then animal = e end
+  end
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function() return false end
+  fake.frame(140)          -- 扫描器每 2 秒跑一次
+  local st = stored()
+  ok(st and st.sightings and st.sightings[1], "记下了见过的动物")
+  eq(st.sightings[1].id, "deer", "是鹿")
+  eq(st.sightings[1].count, 1, "一只")
+  local n = 0
+  for _ in pairs(fake.markers) do n = n + 1 end
+  eq(n, 1, "地图上只有一个点")
+end)
+
+test("完整的流程：打猎 → 支营 → 烤 → 吃", function()
+  fake.load("mod")
+  -- 营地道具
+  fake.models[201] = { name = "prop_am_camping_stove_01a", kind = "object" }
+  fake.models[202] = { name = "prop_am_firepit_05a", kind = "object" }
+  fake.models[203] = { name = "prop_am_firewood_pile_01a", kind = "object" }
+  fake.models[301] = { name = "prop_am_eat_sandwich_sub_01a", kind = "object" }
+  fake.models[302] = { name = "prop_am_spatula_01a", kind = "object" }
+  -- 动物
+  local animal = spawnDeer()
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(ped) return ped == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(ped) return ped == animal end
+  -- 动画字典存在
+  fake.anims[joaat("ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base")] = true
+  fake.anims[joaat("ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base")] = true
+  -- 记下回血前后的差别
+  local health = 100
+  fake.natives["ENTITY::GET_ENTITY_HEALTH"] = function() return health end
+  fake.natives["ENTITY::SET_ENTITY_HEALTH"] = function(_, v) health = v end
+
+  -- 1. 打死并收取
+  fake.frame(25)
+  local id = promptId()
+  ok(id ~= nil, "有提示")
+  fake.pressed_prompt = id
+  fake.frame(1)
+  local st = stored()
+  eq(st.items[1].id, "deer", "收到鹿肉")
+
+  -- 2. 支起营地
+  dev('{"cmd":"camp"}')
+  ok(stored().camp, "营地支起来了")
+
+  -- 3. 烤肉
+  dev('{"cmd":"cook","index":1}')
+  eq(#(stored().items or {}), 0, "材料被扣掉了")
+  fake.frame(300)          -- 烤肉要 4 秒
+  local dishes = stored().dishes
+  eq(#dishes, 1, "做好了一道菜")
+  eq(dishes[1].id, "roast", "是烤肉")
+  eq(dishes[1].grade, 2, "两星")
+
+  -- 4. 吃
+  local before = health
+  dev('{"cmd":"eat","index":1}')
+  ok(health > before, "血量涨了")
+  eq(#(stored().dishes or {}), 0, "菜吃掉了")
+  local playing = fake.playing[fake.player]
+  ok(playing ~= nil, "吃东西的动画在播")
+  eq(playing.dict, joaat("ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base"),
+     "播的是吃东西的动画")
+
+  -- 5. 手里拿着食物，吃完会收走
+  local food, spatula
+  for _, s in ipairs(fake.spawned) do
+    if s.model == 301 then food = s end
+    if s.model == 302 then spatula = s end
+  end
+  ok(food ~= nil, "手里有食物道具")
+  ok(spatula ~= nil, "烹饪时手里有厨具")
+  fake.frame(200)
+  ok(food.deleted, "吃完道具被收走了")
+
+  -- 6. 有日志
+  ok(#fake.file_logs > 0, "写进了 mod.log")
+  local joined = table.concat(fake.file_logs, "\n")
+  ok(joined:find("收取"), "日志里有收取记录")
+  ok(joined:find("做好了"), "日志里有烹饪记录")
+  ok(joined:find("吃下"), "日志里有进食记录")
+end)

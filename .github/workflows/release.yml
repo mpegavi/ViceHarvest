@@ -1,0 +1,38 @@
+name: Release ViceHarvest
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Lua 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+
+      - name: Run the offline tests
+        run: lua5.4 tools/test.lua
+
+      - name: Package the mod
+        run: sh tools/package.sh
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
+          body: |
+            把 `viceharvest-<版本>.zip` 解压到游戏加载器的 `mods` 文件夹（或用 `install.bat -Mod`）。
+
+            游戏里升级：ViceMenu > Mods > ViceHarvest > 检查新版本。

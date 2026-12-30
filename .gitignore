@@ -1,0 +1,6 @@
+dist/
+.DS_Store
+*.log
+mod/store.json
+mod/store.json.bad
+mod/config.ini
