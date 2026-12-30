@@ -32,10 +32,11 @@ end
 local function spawnDeer()
   fake.models[101] = { name = "crm_deer_whitetailed_m_00", kind = "ped" }
   dev('{"cmd":"spawn","model":"crm_deer_whitetailed_m_00"}')
+  local found
   for _, e in ipairs(fake.entities) do
-    if e.kind == "ped" and e.model == 101 then return e end
+    if e.kind == "ped" and e.model == 101 then found = e end
   end
-  return nil
+  return found
 end
 
 test("Ctrl+Shift+Z 呼出窗口", function()
@@ -61,6 +62,47 @@ test("只按 Z 不会打开窗口", function()
       error("没按 Ctrl+Shift 也打开了")
     end
   end
+end)
+
+test("挎包会挂到背上", function()
+  fake.load("mod")
+  fake.models[401] = { name = "prop_am_bag_player_rucksack_leather_01a", kind = "object" }
+  fake.natives["ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME"] = function() return 5 end
+  fake.frame(2)
+  local attached = false
+  for _, c in ipairs(fake.calls) do
+    if c.name == "ENTITY::ATTACH_ENTITY_TO_ENTITY" then
+      attached = true
+      eq(c.args[3], 5, "挂在第 5 号骨头上")
+      eq(c.args[1].model, 401, "挂的是背包模型")
+    end
+  end
+  ok(attached, "背包挂上了")
+end)
+
+test("包满了就收不了", function()
+  fake.files["config.ini"] = "[bag]\ncapacity = 1\n"
+  fake.load("mod")
+  fake.models[101] = { name = "crm_deer_whitetailed_m_00", kind = "ped" }
+  local animal = spawnDeer()
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal end
+  fake.frame(25)
+  local id = promptId()
+  ok(id ~= nil, "有提示")
+  fake.pressed_prompt = id
+  fake.frame(1)
+  eq(#((stored().items or {})), 1, "收到了第一份")
+  -- 第二只：包满了
+  local animal2 = spawnDeer()
+  fake.natives["ENTITY::GET_IS_ANIMAL"] = function(p) return p == animal or p == animal2 end
+  fake.natives["ENTITY::IS_ENTITY_DEAD"] = function(p) return p == animal or p == animal2 end
+  fake.frame(25)
+  local id2 = promptId()
+  ok(id2 ~= nil, "第二只也有提示")
+  fake.pressed_prompt = id2
+  fake.frame(1)
+  eq(#((stored().items or {})), 1, "包满了，没收第二份")
 end)
 
 test("mod 能加载，不报错", function()

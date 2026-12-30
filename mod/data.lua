@@ -102,6 +102,16 @@ data.hold = {
   cook = "prop_am_spatula_01a",
 }
 
+-- 身上的挎包：挂在背上的道具（游戏自带的模型）。
+data.bag = {
+  model = "prop_am_bag_player_rucksack_leather_01a",
+  alt_model = "prop_am_backpack_01a",
+  -- 候选的背骨：查到第一个能用的
+  bones = { "SKEL_SPINE2", "SKEL_SPINE1", "SKEL_SPINE0", "SKEL_SPINE_ROOT", "SKEL_UPPER_CHEST" },
+  -- 挂上去的位置微调（在游戏里按手感改）
+  offset = { pos = { x = 0.0, y = -0.12, z = 0.0 }, rot = { x = 0.0, y = 0.0, z = 0.0 } },
+}
+
 -- 呼出窗口的快捷键预设（第一个是默认）。写进 config.ini 的 [keys] window。
 data.hotkey_presets = { "ctrl+shift+z", "ctrl+shift+h", "ctrl+alt+z", "f12", "f13" }
 

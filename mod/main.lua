@@ -159,6 +159,29 @@ local function stopAnim(anim)
   animUntil = 0
 end
 
+-- 找一根骨头：候选名里第一个查得到的
+local function boneIndex(bones)
+  for _, name in ipairs(bones) do
+    local idx = vh.native("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", me(), vh.joaat(name))
+    if idx and idx > 0 then return idx, name end
+  end
+  return nil
+end
+
+local function handBoneIndex()
+  return boneIndex(HAND_BONES)
+end
+
+-- 把一个实体挂到玩家身上的某根骨上；挂不上返回 nil
+local function attachToBone(obj, bones, offset)
+  local idx, name = boneIndex(bones)
+  if not idx then return nil end
+  local ok = pcall(vh.native, "ENTITY::ATTACH_ENTITY_TO_ENTITY", obj, me(), idx,
+                   offset.pos, offset.rot, false, false, false, false, 0)
+  if not ok then return nil end
+  return name
+end
+
 local function recipeById(id)
   for _, r in ipairs(data.recipes) do if r.id == id then return r end end
   return nil
@@ -185,6 +208,75 @@ end
 local function regionName()
   for _, r in ipairs(data.regions) do if r.id == state.region then return r.name end end
   return nil
+end
+
+-- ---- 身上的挎包 -------------------------------------------------------------------------------
+
+local bagObjects = {}   -- 背上的包
+local bagPed = nil      -- 包挂在谁身上（换角色/重生后要重挂）
+
+local function bagCapacity()
+  local n = tonumber(cfgGet("bag", "capacity", "8")) or 8
+  return n
+end
+
+local function bagVisible()
+  return cfgGet("bag", "visible", true)
+end
+
+-- 包里现在有多少份（食材 + 菜）
+local function bagCount()
+  local n = 0
+  for _, it in ipairs(state.items or {}) do n = n + (it.count or 1) end
+  n = n + #(state.dishes or {})
+  return n
+end
+
+local function clearBag()
+  for _, obj in ipairs(bagObjects) do
+    pcall(vh.native, "ENTITY::DETACH_ENTITY", obj, true, true)
+    vh.delete_entity(obj)
+  end
+  bagObjects = {}
+end
+
+-- 把包挂到背上；玩家换了角色（重生、换主角）就重挂
+local function ensureBag()
+  if not bagVisible() then
+    if #bagObjects > 0 then clearBag() end
+    return
+  end
+  local ped = me()
+  if bagPed == ped and #bagObjects > 0 then return end
+  clearBag()
+  bagPed = ped
+  local key = vh.find_model(data.bag.model) or vh.find_model(data.bag.alt_model)
+  if not key then
+    logEvent("没有背包模型：" .. data.bag.model)
+    return
+  end
+  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", ped, { x = 0.0, y = -0.15, z = 0.0 })
+  local obj = vh.spawn_object(key, at)
+  if not obj then return end
+  vh.entity_owner(obj, CAMP_OWNER)
+  local bone = attachToBone(obj, data.bag.bones, data.bag.offset)
+  if bone then
+    bagObjects[#bagObjects + 1] = obj
+    logEvent("挎包挂到 " .. bone .. " 上：" .. data.bag.model)
+  else
+    -- 查不到背骨就摆在身后
+    bagObjects[#bagObjects + 1] = obj
+    logEvent("没找到背骨，挎包摆在身后")
+  end
+end
+
+-- 包不在身上时，每帧把它摆在身后
+local function updateBag()
+  if #bagObjects == 0 then return end
+  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0.0, y = -0.15, z = 0.0 })
+  for _, obj in ipairs(bagObjects) do
+    vh.native("ENTITY::SET_ENTITY_COORDS", obj, at, false, false, false, false, 0.0)
+  end
 end
 
 -- ---- 猎物 -------------------------------------------------------------------------------------
@@ -281,6 +373,11 @@ local function harvest()
     vh.notify("这东西不能吃")
     return
   end
+  if bagCount() >= bagCapacity() then
+    logEvent("包满了（" .. bagCapacity() .. " 份），先去营地吃掉点东西")
+    vh.notify("包满了，先去营地吃点东西或把东西放下")
+    return
+  end
   local grade = logic.grade_for(species, {})
   if cfgGet("quality", "headshot", false) then
     -- 这个 native 的置信度只是 "guide"，没在游戏里核实过，默认关着
@@ -301,14 +398,6 @@ local HAND_BONES = { "SKEL_R_HAND", "SKEL_Hand_R", "SKEL_R_Hand", "SKEL_R_FOREAR
 local held = {}   -- 手上的道具：{ obj = , attached = bool }
 local releaseProp   -- 前向声明：holdProp 里要用
 
-local function handBoneIndex()
-  for _, name in ipairs(HAND_BONES) do
-    local idx = vh.native("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", me(), vh.joaat(name))
-    if idx and idx > 0 then return idx, name end
-  end
-  return nil
-end
-
 -- 手里拿一个道具：挂到手上；挂不上就每帧摆在身前。
 local function holdProp(modelName, ms)
   if not modelName then return nil end
@@ -323,16 +412,10 @@ local function holdProp(modelName, ms)
   vh.entity_owner(obj, CAMP_OWNER)
 
   local attached = false
-  local idx, bone = handBoneIndex()
-  if idx then
-    local ok = pcall(vh.native, "ENTITY::ATTACH_ENTITY_TO_ENTITY", obj, me(), idx,
-                     data.hand_offset.pos, data.hand_offset.rot, false, false, false, false, 0)
-    attached = ok and true or false
-    if attached then
-      logEvent("道具挂到 " .. tostring(bone) .. " 上：" .. modelName)
-    else
-      logEvent("挂道具失败，改用摆在身前：" .. modelName)
-    end
+  local bone = attachToBone(obj, HAND_BONES, data.hand_offset)
+  if bone then
+    attached = true
+    logEvent("道具挂到 " .. tostring(bone) .. " 上：" .. modelName)
   else
     logEvent("没找到手骨，道具摆在身前：" .. modelName)
   end
@@ -516,7 +599,7 @@ local function drawWindow()
     if r then vh.ui.label(r.note) end
     if vh.ui.button("在地图上标记") then markRegion() end
   elseif ui.page == 2 then
-    vh.ui.label("食材：" .. itemsLabel())
+    vh.ui.label("包：" .. bagCount() .. "/" .. bagCapacity() .. " 份　食材：" .. itemsLabel())
     vh.ui.separator()
     if #state.dishes == 0 then
       vh.ui.label("料理：（空）—— 做好后出现在这里")
@@ -564,6 +647,21 @@ local function drawWindow()
     local chosenKey = vh.ui.list("呼出窗口的快捷键", presets, keyPick)
     if presets[chosenKey] ~= curKey then cfgSet("keys", "window", presets[chosenKey]) end
 
+    local bagOn = cfgGet("bag", "visible", true)
+    local newBagOn = vh.ui.checkbox("背着挎包", bagOn)
+    if newBagOn ~= bagOn then
+      cfgSet("bag", "visible", newBagOn)
+      clearBag()
+      bagPed = nil
+    end
+    local caps = { 4, 8, 16, 32 }
+    local capNames = { "4 份", "8 份", "16 份", "32 份" }
+    local curCap = bagCapacity()
+    local capIdx = 2
+    for i, c in ipairs(caps) do if c == curCap then capIdx = i end end
+    local pickedCap = vh.ui.list("背包容量", capNames, capIdx)
+    if caps[pickedCap] ~= curCap then cfgSet("bag", "capacity", tostring(caps[pickedCap])) end
+
     local radii = { 60, 120, 200 }
     local radiusNames = { "60 米", "120 米", "200 米" }
     local cur = cfgGet("scan", "radius", 120)
@@ -596,6 +694,8 @@ local function drawWindow()
     vh.ui.label("更新：Windows 上运行 ViceHarvest-Setup，或 ViceMenu > Mods > ViceHarvest > 检查新版本")
     if vh.ui.button("恢复默认设置") then
       cfgSet("keys", "window", data.hotkey_presets[1])
+      cfgSet("bag", "visible", true)
+      cfgSet("bag", "capacity", "8")
       cfgSet("scan", "radius", 120)
       cfgSet("map", "animal_points", true)
       cfgSet("hud", "status", true)
@@ -626,6 +726,8 @@ end
 
 vh.on_frame(function()
   updateHeld()
+  ensureBag()
+  updateBag()
 
   -- 动画播放时锁住游戏输入（mod 自己还能读到键）
   if vh.ticks() < animUntil then
@@ -703,6 +805,7 @@ vh.on_unload(function()
   held = {}
   for _, obj in ipairs(campObjects) do vh.delete_entity(obj) end
   campObjects = {}
+  clearBag()
 end)
 
 -- 给别的 mod（和离线测试）用的入口。
