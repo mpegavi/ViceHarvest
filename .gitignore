@@ -4,3 +4,4 @@ dist/
 mod/store.json
 mod/store.json.bad
 mod/config.ini
+.omc/
