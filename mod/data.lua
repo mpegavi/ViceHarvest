@@ -1,4 +1,4 @@
--- 数据表：动物区域、动物模型 → 食材、烹饪配方。
+-- 数据表：动物区域、动物模型 → 食材、灶台与菜谱、挎包、快捷键。
 -- 这里是纯数据，不调用任何 vh 函数，方便离线测试。
 
 local data = {}
@@ -64,25 +64,49 @@ data.species = {
   { match = "crf_", id = "fish", name = "鱼肉", kind = "meat", size = 1 },
 }
 
--- 烹饪配方。need 里每项是 { id 或 kind, count, grade（最低品质）, name（提示用） }。
--- buffs 是吃下去的效果：health 直接回血，stamina 回体力，focus 充能特殊能力。
-data.recipes = {
+-- 灶台：能在面前摆下来的烹饪器具。烤/煮出来的菜会作为道具出现在灶台旁边。
+data.stations = {
   {
-    id = "roast", name = "烤肉", seconds = 4,
-    need = { { kind = "meat", count = 1, name = "肉" } },
+    id = "grill", name = "烧烤架",
+    model = "prop_am_charcoal_bbq_fireking_01a", alt_model = "prop_am_bbq_01a",
+    verb = "烤", utensil = "prop_am_spatula_01a", food_model = "prop_am_plate_food_01a",
+    anim = { "ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base", "base" },
+    eat_anim = { "ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base", "base" },
+    seconds = 5,
     buffs = { { stat = "health", amount = 30 }, { stat = "stamina", amount = 25 } },
   },
   {
-    id = "grilled", name = "炭火大餐", seconds = 6,
-    need = { { kind = "meat", count = 1, grade = 2, name = "★2 以上的肉" } },
-    buffs = { { stat = "health", amount = 60 }, { stat = "stamina", amount = 45 },
-              { stat = "focus", amount = 30 } },
+    id = "pot", name = "锅",
+    model = "prop_am_pot_01a",
+    verb = "煮", utensil = "prop_am_utensils_ladle_01a", food_model = "prop_am_bowl_01a",
+    anim = { "ambient@scenarios@prop@flattopgrill@cook@meat@male_a@average@base", "base_food_patty" },
+    eat_anim = { "ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base", "base" },
+    seconds = 6,
+    buffs = { { stat = "health", amount = 25 }, { stat = "focus", amount = 30 } },
   },
-  {
-    id = "gatorstew", name = "鳄鱼杂炖", seconds = 8,
-    need = { { id = "gator", count = 1, name = "鳄鱼肉" } },
-    buffs = { { stat = "health", amount = 45 }, { stat = "focus", amount = 50 } },
-  },
+}
+
+-- 菜单里能点一下就在面前生成一只的动物（游戏自带模型）
+data.spawnable = {
+  { name = "白尾鹿", model = "crm_deer_whitetailed_m_00" },
+  { name = "野猪", model = "crm_boar_wild_m_00" },
+  { name = "兔子", model = "crm_rabbit_cottontaileastern_m_00" },
+  { name = "鸡", model = "crb_chicken_leghorn_m_00" },
+  { name = "鸭", model = "crb_duck_mottled_m_00" },
+  { name = "火鸡", model = "crb_turkey_wildflorida_m_00" },
+  { name = "鹅", model = "crb_goose_canada_m_00" },
+  { name = "短吻鳄", model = "crr_alligator_american_m_00" },
+  { name = "响尾蛇", model = "crr_snake_cottonmouthflorida_m_00" },
+  { name = "鳄龟", model = "crr_turtle_snappingflorida_m_00" },
+  { name = "郊狼", model = "crm_coyote_m_00" },
+  { name = "美洲狮", model = "crm_panther_florida_m_00" },
+  { name = "黑熊", model = "crm_bear_blackamerican_m_00" },
+  { name = "狐狸", model = "crm_fox_gray_m_00" },
+  { name = "松鼠", model = "crm_squirrel_grayeastern_m_00" },
+  { name = "浣熊", model = "crm_raccoon_northern_m_00" },
+  { name = "臭鼬", model = "crm_skunk_spottedeastern_m_00" },
+  { name = "负鼠", model = "crm_opossum_virginia_m_00" },
+  { name = "大嘴鲈", model = "crf_bass_largemouth_m_00" },
 }
 
 -- 支营地时摆出来的道具（游戏自带模型）。
@@ -90,16 +114,6 @@ data.camp_props = {
   "prop_am_camping_stove_01a",     -- 露营炉
   "prop_am_firepit_05a",           -- 火堆
   "prop_am_firewood_pile_01a",     -- 柴堆
-}
-
--- 手上的东西：吃饭时拿的食物、烹饪时拿的厨具（游戏自带模型）。
-data.hold = {
-  eat = {
-    roast = "prop_am_eat_sandwich_sub_01a",
-    grilled = "prop_am_eat_burger_01a",
-    gatorstew = "prop_am_bowl_01a",
-  },
-  cook = "prop_am_spatula_01a",
 }
 
 -- 身上的挎包：挂在背上的道具（游戏自带的模型）。

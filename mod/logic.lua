@@ -95,19 +95,34 @@ function logic.consume_for(recipe, items)
   return items, used
 end
 
--- 吃下去的效果。用掉的材料里品质最低的一块决定加成倍数。
-function logic.buffs_for(recipe, used)
+-- 吃下去的效果。用的材料里品质最低的一块决定加成倍数。
+function logic.buffs_for(buffs, used)
   local factor = logic.quality_factor(3)
   for _, it in ipairs(used or {}) do
     local f = logic.quality_factor(it.grade or 1)
     if f < factor then factor = f end
   end
   local out = {}
-  for _, b in ipairs(recipe.buffs) do
+  for _, b in ipairs(buffs) do
     out[#out + 1] = { stat = b.stat, amount = math.floor((b.amount or 0) * factor + 0.5),
                       seconds = b.seconds }
   end
   return out, factor
+end
+
+-- 扣掉一份食材；扣光了就把这条记录去掉
+function logic.consume_one(items, item)
+  if not items or not item then return items end
+  for _, it in ipairs(items) do
+    if it == item then
+      it.count = (it.count or 0) - 1
+      break
+    end
+  end
+  for i = #items, 1, -1 do
+    if (items[i].count or 0) <= 0 then table.remove(items, i) end
+  end
+  return items
 end
 
 return logic

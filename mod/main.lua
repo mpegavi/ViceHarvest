@@ -1,6 +1,6 @@
 -- ViceHarvest：GTA VI 打猎 → 烹饪 → 进食。
 -- 基于 ViceHook 的 Lua mod（需要 ViceHook.dll + ViceLua.asi，或装了 ViceMenu）。
--- 数据在 data.lua，规则在 logic.lua，这里只做粘合。
+-- 数据在 data.lua，规则在 logic.lua，排查在 diag.lua，这里做粘合。
 
 local data = require("data")
 local logic = require("logic")
@@ -10,22 +10,28 @@ local STORE_KEY = "viceharvest"
 local CAMP_OWNER = "ViceHarvest"
 
 local state = vh.store.get(STORE_KEY) or {}
-state.items = state.items or {}      -- 食材
-state.dishes = state.dishes or {}    -- 做好的菜
+state.items = state.items or {}      -- 背包里的食材（{ id, name, kind, grade, count }）
 state.region = state.region or nil   -- 记住上次选的动物区域
 state.camp = state.camp or nil       -- 营地位置
-state.sightings = state.sightings or {}  -- 见过的活物
+state.stations = state.stations or {} -- 摆好的灶台（{ id, x, y, z }）
+state.sightings = state.sightings or {} -- 见过的活物
 
+local ui = { open = false, page = 1, region = 1, station = 1, animal = 1 }
+local PAGES = { "动物区域", "行囊", "灶台", "营地", "发现", "日志", "设置", "诊断", "动物" }
+
+local processed = {}    -- 已经处理过的尸体
+local target = nil      -- 面前那具可以处理的尸体
+local targetName = nil
+local prompt = nil      -- 当前提示 { id, label }
+local marker = nil      -- 地图路标（运行时）
+local campObjects = {}  -- 营地道具
+local stationObjects = {} -- 灶台实体：{ obj = , def = , x, y, z }
+local foods = {}        -- 做好的菜（实体）：{ obj = , def = , name, grade, buffs }
+local bagObjects = {}   -- 背上的包
+local bagPed = nil
+local animUntil = 0     -- 动画播放期间锁输入
 local sightingMarkers = {}   -- 地图上那些动物点的标记 id
-
-local ui = { open = false, page = 1, region = 1, recipe = 1, dish = 1 }
-local PAGES = { "动物区域", "行囊", "烹饪", "营地", "发现", "日志", "设置", "诊断" }
-
--- ---- 日志 -------------------------------------------------------------------------------------
--- 三处都写：ViceHook.log（排查用）、mod.log（本 mod 文件夹，跨会话）、游戏内的日志页。
-
-local LOG_MAX = 80
-local logLines = {}
+local refreshSightingMarkers   -- 前向声明
 
 -- ---- 设置（存在 mod 文件夹的 config.ini 里） ---------------------------------------------------
 
@@ -39,6 +45,19 @@ end
 
 local function cfgSet(section, key, value)
   if vh.has("config") then vh.config.set(section, key, value) end
+end
+
+-- ---- 日志 -------------------------------------------------------------------------------------
+
+local LOG_MAX = 80
+local logLines = {}
+
+local function logEvent(text)
+  local line = os.date("%H:%M:%S") .. "  " .. tostring(text)
+  logLines[#logLines + 1] = line
+  if #logLines > LOG_MAX then table.remove(logLines, 1) end
+  vh.log(text)
+  if cfgGet("log", "file", true) and vh.has("log_file") then vh.log_file(text) end
 end
 
 -- 快捷键："ctrl+shift+z" 这种写法。修饰键要按着，最后那个键要刚按下。
@@ -63,28 +82,6 @@ local function comboPressed(combo)
   return vh.key_pressed(key)
 end
 
-local function logEvent(text)
-  local line = os.date("%H:%M:%S") .. "  " .. tostring(text)
-  logLines[#logLines + 1] = line
-  if #logLines > LOG_MAX then table.remove(logLines, 1) end
-  vh.log(text)
-  if cfgGet("log", "file", true) and vh.has("log_file") then vh.log_file(text) end
-end
-
-
-local processed = {}   -- 已经处理过的尸体
-local target = nil     -- 面前那具可以处理的尸体
-local targetName = nil
-local prompt = nil
-local marker = nil     -- 地图路标（运行时，mod 关掉就没了）
-local campObjects = {}
-
-local ANIM = {
-  cook = { "ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base", "base" },
-  cook_f = { "ambient@scenarios@prop@flattopgrill@cook@meat@male_a@average@base", "base_food_patty" },
-  eat = { "ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base", "base" },
-}
-
 -- ---- 小工具 -----------------------------------------------------------------------------------
 
 local function save() vh.store.set(STORE_KEY, state) end
@@ -98,6 +95,13 @@ local function dist(a, b)
   local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
   return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
+
+-- 玩家前方 d 米处
+local function inFront(d)
+  return vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0.0, y = d or 2.0, z = 0.0 })
+end
+
+-- ---- 动画 -------------------------------------------------------------------------------------
 
 -- 直接用 TASK::PLAY_ENTITY_SCRIPTED_ANIM 播完整身体动画。
 -- vh.anim.play 会先清任务，再用它自己的固定参数（槽位 = 1，半身/次要层）播，游戏里"在播"但人物不动；
@@ -130,6 +134,7 @@ local function playFullBody(dict, clip, loop, hold_last)
 end
 
 local function tryPlay(anim, loop, attempts)
+  if not anim then return false end
   if not vh.anim.exists(anim[1]) then
     logEvent("动画字典不在游戏里：" .. anim[1])
     return false
@@ -140,7 +145,6 @@ local function tryPlay(anim, loop, attempts)
     return true
   end
   if why == "loading" and attempts > 0 then
-    -- 字典还没加载完，稍后再试
     vh.after(100, function() tryPlay(anim, loop, attempts - 1) end)
   else
     logEvent("动画没播成：" .. tostring(why))
@@ -149,16 +153,17 @@ local function tryPlay(anim, loop, attempts)
 end
 
 local function playAnim(anim, loop)
-  if not anim then return false end
   return tryPlay(anim, loop == true, 20)
 end
-
-local animUntil = 0   -- 动画播放期间锁输入，免得走路把动作打断
 
 local function stopAnim(anim)
   if anim then vh.anim.stop(me(), anim[1], anim[2]) end
   animUntil = 0
 end
+
+-- ---- 骨骼与挂载 -------------------------------------------------------------------------------
+
+local HAND_BONES = { "SKEL_R_HAND", "SKEL_Hand_R", "SKEL_R_Hand", "SKEL_R_FOREARM", "SKEL_L_HAND" }
 
 -- 找一根骨头：候选名里第一个查得到的
 local function boneIndex(bones)
@@ -167,10 +172,6 @@ local function boneIndex(bones)
     if idx and idx > 0 then return idx, name end
   end
   return nil
-end
-
-local function handBoneIndex()
-  return boneIndex(HAND_BONES)
 end
 
 -- 把一个实体挂到玩家身上的某根骨上；挂不上返回 nil
@@ -183,38 +184,7 @@ local function attachToBone(obj, bones, offset)
   return name
 end
 
-local function recipeById(id)
-  for _, r in ipairs(data.recipes) do if r.id == id then return r end end
-  return nil
-end
-
--- ---- 地图区域 ---------------------------------------------------------------------------------
-
-local function markRegion(index)
-  local r = data.regions[index or ui.region]
-  if not r then return end
-  if marker then vh.marker_remove(marker) end
-  local m = vh.marker_add({ x = r.x, y = r.y, z = r.z }, "waypoint")
-  if not m then
-    vh.notify("地图标记失败")
-    return
-  end
-  marker = m
-  state.region = r.id
-  save()
-  logEvent("地图标记：" .. r.name)
-  vh.notify("已在地图标记：" .. r.name .. "（" .. r.note .. "）")
-end
-
-local function regionName()
-  for _, r in ipairs(data.regions) do if r.id == state.region then return r.name end end
-  return nil
-end
-
 -- ---- 身上的挎包 -------------------------------------------------------------------------------
-
-local bagObjects = {}   -- 背上的包
-local bagPed = nil      -- 包挂在谁身上（换角色/重生后要重挂）
 
 local function bagCapacity()
   local n = tonumber(cfgGet("bag", "capacity", "8")) or 8
@@ -225,11 +195,11 @@ local function bagVisible()
   return cfgGet("bag", "visible", true)
 end
 
--- 包里现在有多少份（食材 + 菜）
+-- 包里现在有多少份（食材 + 做好的菜）
 local function bagCount()
   local n = 0
   for _, it in ipairs(state.items or {}) do n = n + (it.count or 1) end
-  n = n + #(state.dishes or {})
+  n = n + #foods
   return n
 end
 
@@ -256,17 +226,14 @@ local function ensureBag()
     logEvent("没有背包模型：" .. data.bag.model)
     return
   end
-  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", ped, { x = 0.0, y = -0.15, z = 0.0 })
-  local obj = vh.spawn_object(key, at)
+  local obj = vh.spawn_object(key, inFront(-0.15))
   if not obj then return end
   vh.entity_owner(obj, CAMP_OWNER)
   local bone = attachToBone(obj, data.bag.bones, data.bag.offset)
+  bagObjects[#bagObjects + 1] = obj
   if bone then
-    bagObjects[#bagObjects + 1] = obj
     logEvent("挎包挂到 " .. bone .. " 上：" .. data.bag.model)
   else
-    -- 查不到背骨就摆在身后
-    bagObjects[#bagObjects + 1] = obj
     logEvent("没找到背骨，挎包摆在身后")
   end
 end
@@ -274,76 +241,38 @@ end
 -- 包不在身上时，每帧把它摆在身后
 local function updateBag()
   if #bagObjects == 0 then return end
-  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0.0, y = -0.15, z = 0.0 })
+  local at = inFront(-0.15)
   for _, obj in ipairs(bagObjects) do
     vh.native("ENTITY::SET_ENTITY_COORDS", obj, at, false, false, false, false, 0.0)
   end
 end
 
+-- ---- 地图区域 ---------------------------------------------------------------------------------
+
+local function markRegion(index)
+  local r = data.regions[index or ui.region]
+  if not r then return end
+  if marker then vh.marker_remove(marker) end
+  local m = vh.marker_add({ x = r.x, y = r.y, z = r.z }, "waypoint")
+  if not m then
+    vh.notify("地图标记失败")
+    return
+  end
+  marker = m
+  state.region = r.id
+  save()
+  logEvent("地图标记：" .. r.name)
+  vh.notify("已在地图标记：" .. r.name .. "（" .. r.note .. "）")
+end
+
 -- ---- 猎物 -------------------------------------------------------------------------------------
-
--- 扫一圈周围的活物，按"物种"记下见过的地方：地图上每个物种一个点，不是每只动物一个点。
-local SIGHT_RADIUS = 120
-local SIGHT_CELL = 40      -- 多近算同一只（米）
-local refreshSightingMarkers   -- 前向声明
-
-local function scanForAnimals()
-  local p = here()
-  local list = vh.nearby("ped", p, cfgGet("scan", "radius", SIGHT_RADIUS))
-  if not list then return end
-  local changed = false
-  for _, ped in ipairs(list) do
-    if not vh.native("ENTITY::IS_ENTITY_DEAD", ped) and vh.native("ENTITY::GET_IS_ANIMAL", ped) then
-      local model = vh.model_name(vh.model_key(ped))
-      local species = logic.species_for(data, model)
-      if species then
-        local at = vh.native("ENTITY::GET_ENTITY_COORDS", ped, true)
-        local rec
-        for _, s in ipairs(state.sightings) do
-          if s.id == species.id then rec = s break end
-        end
-        if not rec then
-          rec = { id = species.id, name = species.name, cells = {}, x = at.x, y = at.y, z = at.z, at = os.time() }
-          state.sightings[#state.sightings + 1] = rec
-          logEvent("发现：" .. species.name)
-        end
-        -- 30 米一格，同一格只算一只
-        local cell = math.floor(at.x / SIGHT_CELL) .. "," .. math.floor(at.y / SIGHT_CELL)
-        if not rec.cells[cell] then
-          rec.cells[cell] = true
-          rec.count = (rec.count or 0) + 1
-          changed = true
-        end
-        rec.x, rec.y, rec.z = at.x, at.y, at.z
-        rec.at = os.time()
-      end
-    end
-  end
-  if changed then
-    save()
-    refreshSightingMarkers()
-  end
-end
-
--- 地图上每个见过的物种一个点（自己标的标记，橙色 objective 样式，和蓝色路标区分）。
-refreshSightingMarkers = function()
-  for _, id in ipairs(sightingMarkers) do vh.marker_remove(id) end
-  sightingMarkers = {}
-  if not cfgGet("map", "animal_points", true) then return end
-  for _, s in ipairs(state.sightings) do
-    local id = vh.marker_add({ x = s.x, y = s.y, z = s.z }, "objective")
-    if id then
-      vh.marker_colour(id, "orange")
-      sightingMarkers[#sightingMarkers + 1] = id
-    end
-  end
-end
 
 local function scanForCarcass()
   local p = here()
   local list = vh.nearby("ped", p, 12)
+  if not list then return end
   local best, bestD
-  for _, ped in ipairs(list or {}) do
+  for _, ped in ipairs(list) do
     if not processed[ped] then
       local isAnimal = vh.native("ENTITY::GET_IS_ANIMAL", ped)
       if isAnimal and vh.native("ENTITY::IS_ENTITY_DEAD", ped) then
@@ -376,7 +305,7 @@ local function harvest()
   end
   if bagCount() >= bagCapacity() then
     logEvent("包满了（" .. bagCapacity() .. " 份），先去营地吃掉点东西")
-    vh.notify("包满了，先去营地吃点东西或把东西放下")
+    vh.notify("包满了，先去营地吃点东西")
     return
   end
   local grade = logic.grade_for(species, {})
@@ -392,39 +321,70 @@ local function harvest()
   vh.notify("获得 " .. species.name .. " " .. logic.stars(grade))
 end
 
+-- ---- 灶台（烧烤架 / 锅） -----------------------------------------------------------------------
+
+local function stationDef(id)
+  for _, s in ipairs(data.stations) do if s.id == id then return s end end
+  return nil
+end
+
+local function placeStation(index)
+  local def = data.stations[index or ui.station]
+  if not def then return end
+  local key = vh.find_model(def.model) or (def.alt_model and vh.find_model(def.alt_model))
+  if not key then
+    logEvent("没有灶台模型：" .. def.model)
+    vh.notify("没有这个模型：" .. def.model)
+    return
+  end
+  local at = inFront(2.0)
+  local obj = vh.spawn_object(key, at)
+  if not obj then
+    logEvent("灶台没生成出来：" .. def.model)
+    vh.notify("灶台没生成出来")
+    return
+  end
+  vh.entity_owner(obj, CAMP_OWNER)
+  vh.native("OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY", obj, true, true)
+  stationObjects[#stationObjects + 1] = { obj = obj, def = def, x = at.x, y = at.y, z = at.z }
+  state.stations[#state.stations + 1] = { id = def.id, x = at.x, y = at.y, z = at.z }
+  save()
+  logEvent("摆好了" .. def.name)
+  vh.notify("摆好了" .. def.name)
+end
+
+-- 重进游戏后把保存过的灶台再摆出来
+local function ensureStations()
+  if #stationObjects > 0 then return end
+  for _, s in ipairs(state.stations or {}) do
+    local def = stationDef(s.id)
+    if def then
+      local key = vh.find_model(def.model) or (def.alt_model and vh.find_model(def.alt_model))
+      if key then
+        local obj = vh.spawn_object(key, { x = s.x, y = s.y, z = s.z })
+        if obj then
+          vh.entity_owner(obj, CAMP_OWNER)
+          stationObjects[#stationObjects + 1] = { obj = obj, def = def, x = s.x, y = s.y, z = s.z }
+        end
+      end
+    end
+  end
+end
+
+local function nearestStation(radius)
+  local p = here()
+  local best, bestD
+  for _, st in ipairs(stationObjects) do
+    local d = dist(p, { x = st.x, y = st.y, z = st.z })
+    if d <= radius and (not bestD or d < bestD) then best, bestD = st, d end
+  end
+  return best, bestD
+end
+
 -- ---- 手上的道具 -------------------------------------------------------------------------------
 
--- 候选的手骨名，游戏里的写法各版本可能不同，取第一个能查到的。
-local HAND_BONES = { "SKEL_R_HAND", "SKEL_Hand_R", "SKEL_R_Hand", "SKEL_R_FOREARM", "SKEL_L_HAND" }
 local held = {}   -- 手上的道具：{ obj = , attached = bool }
 local releaseProp   -- 前向声明：holdProp 里要用
-
--- 手里拿一个道具：挂到手上；挂不上就每帧摆在身前。
-local function holdProp(modelName, ms)
-  if not modelName then return nil end
-  local key = vh.find_model(modelName)
-  if not key then
-    logEvent("没有这个道具模型：" .. modelName)
-    return nil
-  end
-  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0.2, y = 0.6, z = 0.1 })
-  local obj = vh.spawn_object(key, at)
-  if not obj then return nil end
-  vh.entity_owner(obj, CAMP_OWNER)
-
-  local attached = false
-  local bone = attachToBone(obj, HAND_BONES, data.hand_offset)
-  if bone then
-    attached = true
-    logEvent("道具挂到 " .. tostring(bone) .. " 上：" .. modelName)
-  else
-    logEvent("没找到手骨，道具摆在身前：" .. modelName)
-  end
-
-  held[#held + 1] = { obj = obj, attached = attached }
-  vh.after(ms, function() releaseProp(obj) end)
-  return obj
-end
 
 releaseProp = function(obj)
   for i, h in ipairs(held) do
@@ -435,44 +395,47 @@ releaseProp = function(obj)
   vh.delete_entity(obj)
 end
 
--- 挂在手上的道具每帧跟着走；没挂上的摆在身前。
+-- 手里拿一个道具：挂到手上；挂不上就每帧摆在身前
+local function holdProp(modelName, ms)
+  if not modelName then return nil end
+  local key = vh.find_model(modelName)
+  if not key then
+    logEvent("没有这个道具模型：" .. modelName)
+    return nil
+  end
+  local obj = vh.spawn_object(key, inFront(0.6))
+  if not obj then return nil end
+  vh.entity_owner(obj, CAMP_OWNER)
+  local bone = attachToBone(obj, HAND_BONES, data.hand_offset)
+  if bone then
+    held[#held + 1] = { obj = obj, attached = true }
+    logEvent("道具挂到 " .. tostring(bone) .. " 上：" .. modelName)
+  else
+    held[#held + 1] = { obj = obj, attached = false }
+    logEvent("没找到手骨，道具摆在身前：" .. modelName)
+  end
+  vh.after(ms, function() releaseProp(obj) end)
+  return obj
+end
+
+-- 挂在手上的道具每帧跟着走；没挂上的摆在身前
 local function updateHeld()
   for _, h in ipairs(held) do
     if not h.attached then
-      local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0.2, y = 0.6, z = 0.1 })
-      vh.native("ENTITY::SET_ENTITY_COORDS", h.obj, at, false, false, false, false, 0.0)
+      vh.native("ENTITY::SET_ENTITY_COORDS", h.obj, inFront(0.6), false, false, false, false, 0.0)
     end
   end
 end
 
 -- ---- 营地 -------------------------------------------------------------------------------------
 
--- 调试用：在玩家面前生成一只动物，方便试流程。
-local function spawnAnimal(modelName)
-  if not modelName then return end
-  local key = vh.find_model(modelName)
-  if not key then
-    vh.notify("没有这个模型：" .. tostring(modelName))
-    return
-  end
-  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0, y = 3, z = 0 })
-  local animal = vh.spawn_ped(key, at, 0)
-  if animal then vh.notify("生成了一只 " .. modelName) end
-  return animal
-end
-
-local function nearCamp()
-  if not state.camp then return false end
-  return dist(here(), state.camp) <= 6
-end
-
 local function buildCamp()
   if state.camp then
     vh.notify("营地已经支着了")
     return
   end
-  local at = vh.native("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", me(), { x = 0, y = 2, z = 0 })
-  local made = {}
+  local at = inFront(2.0)
+  local made = 0
   for i, name in ipairs(data.camp_props) do
     local key = vh.find_model(name)
     if key then
@@ -480,15 +443,15 @@ local function buildCamp()
       if obj then
         vh.entity_owner(obj, CAMP_OWNER)
         vh.native("OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY", obj, true, true)
-        made[#made + 1] = obj
+        campObjects[#campObjects + 1] = obj
+        made = made + 1
       end
     end
   end
-  if #made == 0 then
+  if made == 0 then
     vh.notify("营地道具没生成出来")
     return
   end
-  campObjects = made
   state.camp = { x = at.x, y = at.y, z = at.z }
   save()
   logEvent("支起营地")
@@ -506,39 +469,42 @@ end
 
 -- ---- 烹饪与进食 -------------------------------------------------------------------------------
 
-local function cook(index)
-  local recipe = data.recipes[index or ui.recipe]
-  if not recipe then return end
-  local ok, missing = logic.can_cook(recipe, state.items)
-  if not ok then
-    logEvent("材料不够：" .. tostring(missing))
-    vh.notify("材料不够：" .. tostring(missing))
+-- 包里品质最高的那份食材
+local function bestIngredient()
+  local best
+  for _, it in ipairs(state.items or {}) do
+    if (it.count or 0) > 0 and (not best or (it.grade or 1) > (best.grade or 1)) then best = it end
+  end
+  return best
+end
+
+-- 在灶台边烹饪：消耗一份食材，几秒后灶台上出现一道做好的菜
+local function cookAt(station)
+  local def = station.def
+  local ing = bestIngredient()
+  if not ing then
+    logEvent("没有食材")
+    vh.notify("包里没有食材")
     return
   end
-  if not nearCamp() then
-    logEvent("没有营地，不能烹饪")
-    vh.notify("要先支起营地，并待在营地旁边")
-    return
-  end
-  local used
-  state.items, used = logic.consume_for(recipe, state.items)
+  logic.consume_one(state.items, ing)
   save()
-  holdProp(data.hold.cook, recipe.seconds * 1000)
-  if playAnim(ANIM.cook, true) then animUntil = vh.ticks() + recipe.seconds * 1000 end
-  logEvent("开始烹饪：" .. recipe.name)
-  vh.notify("开始烹饪：" .. recipe.name)
-  vh.after(recipe.seconds * 1000, function()
-    stopAnim(ANIM.cook)
-    local grade = 3
-    for _, it in ipairs(used or {}) do
-      local g = it.grade or 1
-      if g < grade then grade = g end
-    end
-    state.dishes[#state.dishes + 1] = { id = recipe.id, name = recipe.name, grade = grade }
-    save()
-    logEvent("做好了：" .. recipe.name .. " " .. logic.stars(grade))
-    vh.emit("viceharvest:cooked", { id = recipe.id, name = recipe.name, grade = grade })
-    vh.notify("做好了：" .. recipe.name .. " " .. logic.stars(grade) .. "（到行囊页选中就能吃）")
+  holdProp(def.utensil, def.seconds * 1000)
+  if playAnim(def.anim, true) then animUntil = vh.ticks() + def.seconds * 1000 end
+  logEvent("开始烹饪：" .. def.verb .. ing.name)
+  vh.notify("开始烹饪：" .. def.verb .. ing.name)
+  vh.after(def.seconds * 1000, function()
+    stopAnim(def.anim)
+    local name = def.verb .. ing.name
+    local key = vh.find_model(def.food_model)
+    local obj = key and vh.spawn_object(key, { x = station.x, y = station.y, z = station.z }) or nil
+    if obj then vh.entity_owner(obj, CAMP_OWNER) end
+    foods[#foods + 1] = {
+      obj = obj, def = def, name = name, grade = ing.grade or 1,
+      buffs = def.buffs, x = station.x, y = station.y, z = station.z,
+    }
+    logEvent("做好了：" .. name .. " " .. logic.stars(ing.grade or 1))
+    vh.notify("做好了：" .. name .. " " .. logic.stars(ing.grade or 1) .. "（靠近它按 E 吃）")
   end)
 end
 
@@ -557,24 +523,60 @@ local function applyBuff(b)
   end
 end
 
-local function eat(index)
-  local dish = state.dishes[index or ui.dish]
-  if not dish then return end
-  local recipe = recipeById(dish.id)
-  if not recipe then return end
-  local buffs = logic.buffs_for(recipe, { { grade = dish.grade or 1 } })
+-- 吃：把做好的菜拿起来，播进食动画，给 buff
+local function eatFood(food)
+  local buffs = logic.buffs_for(food.buffs, { { grade = food.grade or 1 } })
   local parts = {}
   for _, b in ipairs(buffs) do
     applyBuff(b)
     parts[#parts + 1] = b.stat .. "+" .. tostring(b.amount)
   end
-  table.remove(state.dishes, index or ui.dish)
-  if (index or ui.dish) > #state.dishes then ui.dish = math.max(1, #state.dishes) end
-  save()
-  holdProp(data.hold.eat[recipe.id], 2600)
-  if playAnim(ANIM.eat, false) then animUntil = vh.ticks() + 2600 end
-  logEvent("吃下：" .. dish.name .. " " .. logic.stars(dish.grade) .. "（" .. table.concat(parts, "、") .. "）")
-  vh.notify("吃下了 " .. dish.name .. " " .. logic.stars(dish.grade))
+  -- 菜拿在手上（本来就是那个道具）
+  if food.obj then
+    local bone = attachToBone(food.obj, HAND_BONES, data.hand_offset)
+    if bone then logEvent("菜拿在手上：" .. bone) end
+  end
+  if playAnim(food.def.eat_anim, false) then animUntil = vh.ticks() + 2600 end
+  for i, f in ipairs(foods) do
+    if f == food then table.remove(foods, i) break end
+  end
+  logEvent("吃下：" .. food.name .. " " .. logic.stars(food.grade) .. "（" .. table.concat(parts, "、") .. "）")
+  vh.notify("吃下了 " .. food.name .. " " .. logic.stars(food.grade))
+  vh.after(2600, function()
+    if food.obj then
+      pcall(vh.native, "ENTITY::DETACH_ENTITY", food.obj, true, true)
+      vh.delete_entity(food.obj)
+    end
+  end)
+end
+
+-- 最近的做好的菜
+local function nearestFood(radius)
+  local p = here()
+  local best, bestD
+  for _, f in ipairs(foods) do
+    local d = dist(p, { x = f.x, y = f.y, z = f.z })
+    if d <= radius and (not bestD or d < bestD) then best, bestD = f, d end
+  end
+  return best, bestD
+end
+
+-- ---- 生成动物（菜单里点一下出来） --------------------------------------------------------------
+
+local function spawnAnimal(modelName)
+  if not modelName then return nil end
+  local key = vh.find_model(modelName)
+  if not key then
+    logEvent("没有这个动物模型：" .. modelName)
+    vh.notify("没有这个模型：" .. modelName)
+    return nil
+  end
+  local animal = vh.spawn_ped(key, inFront(3.0), 0)
+  if animal then
+    logEvent("生成了一只 " .. modelName)
+    vh.notify("生成了一只 " .. modelName)
+  end
+  return animal
 end
 
 -- ---- 界面 -------------------------------------------------------------------------------------
@@ -602,23 +604,21 @@ local function drawWindow()
   elseif ui.page == 2 then
     vh.ui.label("包：" .. bagCount() .. "/" .. bagCapacity() .. " 份　食材：" .. itemsLabel())
     vh.ui.separator()
-    if #state.dishes == 0 then
-      vh.ui.label("料理：（空）—— 做好后出现在这里")
+    if #foods == 0 then
+      vh.ui.label("没有做好的菜（去灶台边烤一烤）")
     else
       local names = {}
-      for i, d in ipairs(state.dishes) do names[i] = "吃 " .. d.name .. " " .. logic.stars(d.grade) end
-      local picked = vh.ui.list("料理（选中就吃下）", names, 0)
-      if picked and picked > 0 then eat(picked) end
+      for i, f in ipairs(foods) do names[i] = f.name .. " " .. logic.stars(f.grade) end
+      vh.ui.list("做好的菜（到灶台边按 E 吃）", names, 1)
     end
   elseif ui.page == 3 then
     local names = {}
-    for i, r in ipairs(data.recipes) do
-      local need = {}
-      for _, n in ipairs(r.need) do need[#need + 1] = n.name or n.id or n.kind end
-      names[i] = r.name .. "（" .. table.concat(need, "+") .. "）"
-    end
-    ui.recipe = vh.ui.list("配方", names, ui.recipe)
-    if vh.ui.button("烹饪") then cook() end
+    for i, s in ipairs(data.stations) do names[i] = s.name end
+    ui.station = vh.ui.list("灶台", names, ui.station)
+    local s = data.stations[ui.station]
+    if s then vh.ui.label("摆好后靠近它、有食材时按 E 就能" .. s.verb) end
+    if vh.ui.button("在面前摆一个") then placeStation(ui.station) end
+    vh.ui.label("已摆 " .. tostring(#state.stations) .. " 个灶台")
   elseif ui.page == 4 then
     vh.ui.label(state.camp and "营地：已支起" or "营地：还没支")
     if not state.camp and vh.ui.button("支起营地") then buildCamp() end
@@ -635,8 +635,17 @@ local function drawWindow()
     if vh.ui.button("清空发现记录") then
       state.sightings = {}
       save()
-      refreshSightingMarkers()
     end
+  elseif ui.page == 6 then
+    vh.ui.label("最近的记录（同时写在 mod.log 和 ViceHook.log）")
+    vh.ui.separator()
+    if #logLines == 0 then
+      vh.ui.label("（还没有记录）")
+    else
+      local from = math.max(1, #logLines - 14)
+      for i = from, #logLines do vh.ui.label(logLines[i]) end
+    end
+    if vh.ui.button("清空屏幕上的记录") then logLines = {} end
   elseif ui.page == 7 then
     vh.ui.label("设置（存在 config.ini，删掉它就恢复默认）")
     vh.ui.separator()
@@ -673,10 +682,7 @@ local function drawWindow()
 
     local points = cfgGet("map", "animal_points", true)
     local newPoints = vh.ui.checkbox("地图上显示动物点", points)
-    if newPoints ~= points then
-      cfgSet("map", "animal_points", newPoints)
-      refreshSightingMarkers()
-    end
+    if newPoints ~= points then cfgSet("map", "animal_points", newPoints) end
 
     local status = cfgGet("hud", "status", true)
     local newStatus = vh.ui.checkbox("显示左上角状态", status)
@@ -716,15 +722,11 @@ local function drawWindow()
     vh.ui.separator()
     vh.ui.label("日志：mods\\scripts\\viceharvest\\mod.log")
   else
-    vh.ui.label("最近的记录（同时写在 mod.log 和 ViceHook.log）")
-    vh.ui.separator()
-    if #logLines == 0 then
-      vh.ui.label("（还没有记录）")
-    else
-      local from = math.max(1, #logLines - 14)
-      for i = from, #logLines do vh.ui.label(logLines[i]) end
-    end
-    if vh.ui.button("清空屏幕上的记录") then logLines = {} end
+    local names = {}
+    for i, a in ipairs(data.spawnable) do names[i] = a.name end
+    ui.animal = vh.ui.list("动物（选中按回车就在面前生成一只）", names, ui.animal)
+    local a = data.spawnable[ui.animal]
+    if a then vh.ui.label(a.model) end
   end
   vh.ui.separator()
   vh.ui.label("↑↓ 选择 · 回车 确认 · 退格 关闭")
@@ -735,34 +737,109 @@ local function toggle()
   vh.ui.focus(ui.open and "ViceHarvest 营地" or nil)
 end
 
+-- ---- 地图上的动物点 ---------------------------------------------------------------------------
+
+-- 扫一圈周围的活物，按"物种"记下见过的地方：地图上每个物种一个点，不是每只动物一个点。
+local SIGHT_CELL = 40      -- 多近算同一只（米）
+
+local function scanForAnimals()
+  local p = here()
+  local list = vh.nearby("ped", p, cfgGet("scan", "radius", 120))
+  if not list then return end
+  local changed = false
+  for _, ped in ipairs(list) do
+    if not vh.native("ENTITY::IS_ENTITY_DEAD", ped) and vh.native("ENTITY::GET_IS_ANIMAL", ped) then
+      local model = vh.model_name(vh.model_key(ped))
+      local species = logic.species_for(data, model)
+      if species then
+        local at = vh.native("ENTITY::GET_ENTITY_COORDS", ped, true)
+        local cell = math.floor(at.x / SIGHT_CELL) .. "," .. math.floor(at.y / SIGHT_CELL)
+        local rec
+        for _, s in ipairs(state.sightings) do
+          if s.id == species.id then rec = s break end
+        end
+        if not rec then
+          rec = { id = species.id, name = species.name, cells = {}, x = at.x, y = at.y, z = at.z, at = os.time() }
+          state.sightings[#state.sightings + 1] = rec
+          logEvent("发现：" .. species.name)
+        end
+        if not rec.cells[cell] then
+          rec.cells[cell] = true
+          rec.count = (rec.count or 0) + 1
+          changed = true
+        end
+        rec.x, rec.y, rec.z = at.x, at.y, at.z
+        rec.at = os.time()
+      end
+    end
+  end
+  if changed then
+    save()
+    refreshSightingMarkers()
+  end
+end
+
+-- 地图上每个见过的物种一个点（自己标的标记，橙色 objective 样式，和蓝色路标区分）。
+refreshSightingMarkers = function()
+  for _, id in ipairs(sightingMarkers) do vh.marker_remove(id) end
+  sightingMarkers = {}
+  if not cfgGet("map", "animal_points", true) then return end
+  for _, s in ipairs(state.sightings) do
+    local id = vh.marker_add({ x = s.x, y = s.y, z = s.z }, "objective")
+    if id then
+      vh.marker_colour(id, "orange")
+      sightingMarkers[#sightingMarkers + 1] = id
+    end
+  end
+end
+
+-- ---- 每帧 -------------------------------------------------------------------------------------
+
 vh.on_frame(function()
   updateHeld()
   ensureBag()
   updateBag()
+  ensureStations()
 
   -- 诊断：把拾取/携带/物品交互的状态记进日志
   diag.tick(logEvent)
 
-  -- 动画播放时锁住游戏输入（mod 自己还能读到键）
-  if vh.ticks() < animUntil then
-    vh.block_input("keyboard")
-    vh.block_input("pad")
-  end
-
   -- 呼出窗口的快捷键（默认 Ctrl+Shift+Z，可在设置里换）
   if comboPressed(cfgGet("keys", "window", data.hotkey_presets[1])) then toggle() end
 
-  -- 猎物提示
-  if target then
-    if not prompt then prompt = vh.hud.prompt("处理猎物（" .. (targetName or "猎物") .. "）") end
-  elseif prompt then
-    vh.hud.clear(prompt, "prompt")
-    prompt = nil
+  -- 提示：优先显示最近的菜，其次是灶台，最后是猎物
+  local food = nearestFood(2.0)
+  local station = nearestStation(2.5)
+  local label
+  if food then
+    label = "吃 " .. food.name
+  elseif station and #(state.items or {}) > 0 then
+    local ing = bestIngredient()
+    label = station.def.verb .. (ing and ("（" .. ing.name .. "）") or "")
+  elseif target then
+    label = "处理猎物（" .. (targetName or "猎物") .. "）"
   end
-  if prompt and vh.hud.pressed(prompt) then
-    vh.hud.clear(prompt, "prompt")
+  if label then
+    if not prompt or prompt.label ~= label then
+      if prompt then vh.hud.clear(prompt.id, "prompt") end
+      local id = vh.hud.prompt(label)
+      prompt = { id = id, label = label }
+    end
+    if prompt and vh.hud.pressed(prompt.id) then
+      local p = prompt
+      prompt = nil
+      vh.hud.clear(p.id, "prompt")
+      if food then
+        eatFood(food)
+      elseif station then
+        cookAt(station)
+      else
+        harvest()
+      end
+    end
+  elseif prompt then
+    vh.hud.clear(prompt.id, "prompt")
     prompt = nil
-    harvest()
   end
 
   -- 窗口
@@ -778,10 +855,11 @@ vh.on_frame(function()
   local y = 0.03
   if not cfgGet("hud", "status", true) then return end
   if state.region then
-    vh.draw.text("目标：" .. tostring(regionName()), 0.02, y, 0.028, 0xFFFFFFFF)
+    local name
+    for _, r in ipairs(data.regions) do if r.id == state.region then name = r.name end end
+    vh.draw.text("目标：" .. tostring(name), 0.02, y, 0.028, 0xFFFFFFFF)
     y = y + 0.035
   end
-  -- 最近的、见过的动物
   if #state.sightings > 0 then
     local p = here()
     local best, bestD
@@ -795,14 +873,18 @@ vh.on_frame(function()
       y = y + 0.035
     end
   end
-  if state.camp then
-    vh.draw.text("营地已支起（" .. tostring(#state.items) .. " 份食材）", 0.02, y, 0.028, 0x9AE8C0FF)
-  end
+  vh.draw.text("包 " .. bagCount() .. "/" .. bagCapacity() .. " 份", 0.02, y, 0.028, 0x9AE8C0FF)
 end)
 
 vh.every(300, scanForCarcass)
 vh.every(2000, scanForAnimals)
 
+-- 暂停菜单里加一行（游戏自己的菜单里进得来）
+if vh.has("pause") and vh.pause and vh.pause.row_add then
+  local id, why = vh.pause.row_add("ViceHarvest 行囊", "打猎、烹饪、进食。",
+                                  function() toggle() end)
+  if not id then vh.log("暂停菜单没加上行：" .. tostring(why)) end
+end
 
 -- 装了 ViceMenu 的话，菜单里也有一个入口
 if vh.has("page") then
@@ -811,36 +893,35 @@ if vh.has("page") then
   page:info("快捷键默认 Ctrl+Shift+Z（可在设置里改）")
 end
 
-vh.on_unload(function()
-  if prompt then vh.hud.clear(prompt, "prompt") end
-  for _, id in ipairs(sightingMarkers) do vh.marker_remove(id) end
-  sightingMarkers = {}
-  for _, h in ipairs(held) do releaseProp(h.obj) end
-  held = {}
-  for _, obj in ipairs(campObjects) do vh.delete_entity(obj) end
-  campObjects = {}
-  clearBag()
-end)
-
--- 给别的 mod（和离线测试）用的入口。
-vh.exports.state = function() return state end
-vh.exports.harvest = harvest
-vh.exports.buildCamp = buildCamp
-vh.exports.removeCamp = removeCamp
-vh.exports.cook = cook
-vh.exports.eat = eat
-vh.exports.markRegion = markRegion
-
 -- 调试用的事件接口：控制台或其他 mod 发 "viceharvest.dev" 就能触发动作。
--- { cmd = "mark" | "camp" | "cook" | "eat" | "harvest" | "spawn", index = n, model = "模型名" }
+-- { cmd = "mark" | "station" | "camp" | "cook" | "eat" | "harvest" | "spawn", index = n, model = "模型名" }
 vh.on("viceharvest.dev", function(_, v)
   if type(v) ~= "table" then return end
   local cmd = v.cmd
   if cmd == "mark" then markRegion(v.index)
+  elseif cmd == "station" then placeStation(v.index)
   elseif cmd == "camp" then buildCamp()
-  elseif cmd == "cook" then cook(v.index)
-  elseif cmd == "eat" then eat(v.index)
+  elseif cmd == "uncamp" then removeCamp()
+  elseif cmd == "cook" then
+    local st = nearestStation(6)
+    if st then cookAt(st) else vh.notify("附近没有灶台") end
+  elseif cmd == "eat" then
+    local f = nearestFood(6)
+    if f then eatFood(f) else vh.notify("附近没有做好的菜") end
   elseif cmd == "harvest" then harvest()
   elseif cmd == "spawn" then spawnAnimal(v.model)
   end
+end)
+
+vh.on_unload(function()
+  if prompt then vh.hud.clear(prompt.id, "prompt") end
+  for _, id in ipairs(sightingMarkers) do vh.marker_remove(id) end
+  sightingMarkers = {}
+  for _, obj in ipairs(campObjects) do vh.delete_entity(obj) end
+  campObjects = {}
+  for _, st in ipairs(stationObjects) do vh.delete_entity(st.obj) end
+  stationObjects = {}
+  for _, f in ipairs(foods) do if f.obj then vh.delete_entity(f.obj) end end
+  foods = {}
+  clearBag()
 end)
