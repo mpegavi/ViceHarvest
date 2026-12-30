@@ -1,6 +1,6 @@
 [package]
 name = "viceharvest-setup"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "ViceHarvest 设置与升级（Windows 原生界面）"
 license = "GPL-3.0-or-later"

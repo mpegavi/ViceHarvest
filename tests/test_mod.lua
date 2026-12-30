@@ -196,6 +196,16 @@ test("完整的流程：打猎 → 支营 → 烤 → 吃", function()
   -- 3. 烤肉
   dev('{"cmd":"cook","index":1}')
   eq(#(stored().items or {}), 0, "材料被扣掉了")
+  local cookCall
+  for _, c in ipairs(fake.calls) do
+    if c.name == "TASK::PLAY_ENTITY_SCRIPTED_ANIM" then cookCall = c end
+  end
+  ok(cookCall ~= nil, "烹饪调了播动画的 native")
+  local cookBuf = cookCall.args[2]
+  eq(cookBuf:u32(0x08), joaat("ambient@scenarios@prop@bbqgas@cook@burgers@male_a@average@base"), "烤的是烧烤动画")
+  eq(cookBuf:u32(0x0C), joaat("base"), "clip base")
+  eq(cookBuf:i64(0x40), 0, "全身（槽位 0）")
+  eq(cookBuf:i64(0x38), 3, "循环 + 停在最后一帧")
   fake.frame(300)          -- 烤肉要 4 秒
   local dishes = stored().dishes
   eq(#dishes, 1, "做好了一道菜")
@@ -207,10 +217,16 @@ test("完整的流程：打猎 → 支营 → 烤 → 吃", function()
   dev('{"cmd":"eat","index":1}')
   ok(health > before, "血量涨了")
   eq(#(stored().dishes or {}), 0, "菜吃掉了")
-  local playing = fake.playing[fake.player]
-  ok(playing ~= nil, "吃东西的动画在播")
-  eq(playing.dict, joaat("ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base"),
+  local eatCall
+  for _, c in ipairs(fake.calls) do
+    if c.name == "TASK::PLAY_ENTITY_SCRIPTED_ANIM" then eatCall = c end
+  end
+  ok(eatCall ~= nil, "吃的时候调了播动画的 native")
+  local eatBuf = eatCall.args[2]
+  eq(eatBuf:u32(0x08), joaat("ambient@scenarios@lean@wall@back@eat@handheldfood@male_a@average@base"),
      "播的是吃东西的动画")
+  eq(eatBuf:u32(0x0C), joaat("base"), "clip base")
+  eq(eatBuf:i64(0x40), 0, "全身（槽位 0）")
 
   -- 5. 手里拿着食物，吃完会收走
   local food, spatula

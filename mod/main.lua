@@ -98,17 +98,50 @@ local function dist(a, b)
   return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+-- 直接用 TASK::PLAY_ENTITY_SCRIPTED_ANIM 播完整身体动画。
+-- vh.anim.play 会先清任务，再用它自己的固定参数（槽位 = 1，半身/次要层）播，游戏里"在播"但人物不动；
+-- 这里按 m0-mod-menu 在游戏里验证过的参数播：槽位 0 = 全身，blend 8.0，anim_flags 0x1 循环 / 0x2 停在最后一帧。
+local function playFullBody(dict, clip, loop, hold_last)
+  local dh, ch = vh.joaat(dict), vh.joaat(clip)
+  vh.anim.request(dict)
+  if not vh.anim.loaded(dict) then return false, "loading" end
+  local b = vh.buffer(0x90)
+  b:set_u32(0x08, dh)        -- clip dict hash
+  b:set_u32(0x0C, ch)        -- clip hash
+  b:set_f32(0x10, 0.0)       -- start phase
+  b:set_f32(0x14, 1.0)       -- playback rate
+  b:set_f32(0x18, 1.0)       -- weight
+  b:set_u32(0x1C, 0)         -- filter hash
+  b:set_f32(0x20, 8.0)       -- blend in
+  b:set_f32(0x24, 8.0)       -- blend out
+  b:set_i32(0x28, -1)        -- duration: whole clip
+  b:set_u32(0x34, 0)         -- misc flags
+  local flags = 0
+  if loop then flags = flags | 1 end
+  if hold_last then flags = flags | 2 end
+  b:set_i64(0x38, flags)     -- anim flags
+  b:set_i64(0x40, 0)         -- 0 = 全身（1 = 上半身 / 次要层）
+  b:set_i64(0x48, 0)         -- ai / physics flags
+  b:set_f32(0x50, 8.0)       -- blend out alt
+  vh.native("TASK::CLEAR_PED_TASKS", me(), true, false)
+  vh.native("TASK::PLAY_ENTITY_SCRIPTED_ANIM", me(), b)
+  return true
+end
+
 local function tryPlay(anim, loop, attempts)
   if not vh.anim.exists(anim[1]) then
     logEvent("动画字典不在游戏里：" .. anim[1])
     return false
   end
-  local ok, why = vh.anim.play(me(), anim[1], anim[2], { loop = loop })
-  if ok then return true end
+  local ok, why = playFullBody(anim[1], anim[2], loop, true)
+  if ok then
+    logEvent("播放动画：" .. anim[2] .. (loop and "（循环）" or ""))
+    return true
+  end
   if why == "loading" and attempts > 0 then
     -- 字典还没加载完，稍后再试
     vh.after(100, function() tryPlay(anim, loop, attempts - 1) end)
-  elseif why then
+  else
     logEvent("动画没播成：" .. tostring(why))
   end
   return false
@@ -119,8 +152,11 @@ local function playAnim(anim, loop)
   return tryPlay(anim, loop == true, 20)
 end
 
+local animUntil = 0   -- 动画播放期间锁输入，免得走路把动作打断
+
 local function stopAnim(anim)
   if anim then vh.anim.stop(me(), anim[1], anim[2]) end
+  animUntil = 0
 end
 
 local function recipeById(id)
@@ -403,8 +439,8 @@ local function cook(index)
   local used
   state.items, used = logic.consume_for(recipe, state.items)
   save()
-  playAnim(ANIM.cook, true)
   holdProp(data.hold.cook, recipe.seconds * 1000)
+  if playAnim(ANIM.cook, true) then animUntil = vh.ticks() + recipe.seconds * 1000 end
   logEvent("开始烹饪：" .. recipe.name)
   vh.notify("开始烹饪：" .. recipe.name)
   vh.after(recipe.seconds * 1000, function()
@@ -418,7 +454,7 @@ local function cook(index)
     save()
     logEvent("做好了：" .. recipe.name .. " " .. logic.stars(grade))
     vh.emit("viceharvest:cooked", { id = recipe.id, name = recipe.name, grade = grade })
-    vh.notify("做好了：" .. recipe.name .. " " .. logic.stars(grade))
+    vh.notify("做好了：" .. recipe.name .. " " .. logic.stars(grade) .. "（到行囊页选中就能吃）")
   end)
 end
 
@@ -451,8 +487,8 @@ local function eat(index)
   table.remove(state.dishes, index or ui.dish)
   if (index or ui.dish) > #state.dishes then ui.dish = math.max(1, #state.dishes) end
   save()
-  playAnim(ANIM.eat, false)
   holdProp(data.hold.eat[recipe.id], 2600)
+  if playAnim(ANIM.eat, false) then animUntil = vh.ticks() + 2600 end
   logEvent("吃下：" .. dish.name .. " " .. logic.stars(dish.grade) .. "（" .. table.concat(parts, "、") .. "）")
   vh.notify("吃下了 " .. dish.name .. " " .. logic.stars(dish.grade))
 end
@@ -483,12 +519,12 @@ local function drawWindow()
     vh.ui.label("食材：" .. itemsLabel())
     vh.ui.separator()
     if #state.dishes == 0 then
-      vh.ui.label("料理：（空）")
+      vh.ui.label("料理：（空）—— 做好后出现在这里")
     else
       local names = {}
-      for i, d in ipairs(state.dishes) do names[i] = d.name .. " " .. logic.stars(d.grade) end
-      ui.dish = vh.ui.list("料理", names, ui.dish)
-      if vh.ui.button("吃下") then eat() end
+      for i, d in ipairs(state.dishes) do names[i] = "吃 " .. d.name .. " " .. logic.stars(d.grade) end
+      local picked = vh.ui.list("料理（选中就吃下）", names, 0)
+      if picked and picked > 0 then eat(picked) end
     end
   elseif ui.page == 3 then
     local names = {}
@@ -579,6 +615,8 @@ local function drawWindow()
     end
     if vh.ui.button("清空屏幕上的记录") then logLines = {} end
   end
+  vh.ui.separator()
+  vh.ui.label("↑↓ 选择 · 回车 确认 · 退格 关闭")
 end
 
 local function toggle()
@@ -588,6 +626,12 @@ end
 
 vh.on_frame(function()
   updateHeld()
+
+  -- 动画播放时锁住游戏输入（mod 自己还能读到键）
+  if vh.ticks() < animUntil then
+    vh.block_input("keyboard")
+    vh.block_input("pad")
+  end
 
   -- 呼出窗口的快捷键（默认 Ctrl+Shift+Z，可在设置里换）
   if comboPressed(cfgGet("keys", "window", data.hotkey_presets[1])) then toggle() end
