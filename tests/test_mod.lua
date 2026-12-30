@@ -75,6 +75,20 @@ test("诊断会记下背包里新增的物品", function()
   ok(joined:find("item_b") or joined:find("0x"), "带上了物品的 hash")
 end)
 
+test("包可以放进车的后备箱，再拿回来", function()
+  fake.load("mod")
+  fake.models[401] = { name = "prop_am_bag_player_rucksack_leather_01a", kind = "object" }
+  fake.frame(2)                     -- 生成包
+  local car = fake.vehicle(111, { x = 0, y = 0, z = 0 })
+  fake.enter(car)                    -- 玩家在车里
+  dev('{"cmd":"bagstow"}')
+  local joined = table.concat(fake.file_logs, "\n")
+  ok(joined:find("把包放进后备箱", 1, true), "记下了放进后备箱")
+  dev('{"cmd":"bagon"}')
+  joined = table.concat(fake.file_logs, "\n")
+  ok(joined:find("从后备箱拿出包", 1, true), "记下了拿出包")
+end)
+
 test("挎包会挂到背上", function()
   fake.load("mod")
   fake.models[401] = { name = "prop_am_bag_player_rucksack_leather_01a", kind = "object" }

@@ -15,6 +15,7 @@ state.region = state.region or nil   -- 记住上次选的动物区域
 state.camp = state.camp or nil       -- 营地位置
 state.stations = state.stations or {} -- 摆好的灶台（{ id, x, y, z }）
 state.sightings = state.sightings or {} -- 见过的活物
+state.bag = state.bag or { x = 0.0, y = 0.0, z = 0.0, stowed = false } -- 挎包这个实物
 
 local ui = { open = false, page = 1, region = 1, station = 1, animal = 1 }
 local PAGES = { "动物区域", "行囊", "灶台", "营地", "发现", "日志", "设置", "诊断", "动物" }
@@ -27,7 +28,6 @@ local marker = nil      -- 地图路标（运行时）
 local campObjects = {}  -- 营地道具
 local stationObjects = {} -- 灶台实体：{ obj = , def = , x, y, z }
 local foods = {}        -- 做好的菜（实体）：{ obj = , def = , name, grade, buffs }
-local bagObjects = {}   -- 背上的包
 local bagPed = nil
 local animUntil = 0     -- 动画播放期间锁输入
 local sightingMarkers = {}   -- 地图上那些动物点的标记 id
@@ -184,7 +184,13 @@ local function attachToBone(obj, bones, offset)
   return name
 end
 
--- ---- 身上的挎包 -------------------------------------------------------------------------------
+-- ---- 挎包（一个实物） -------------------------------------------------------------------------
+-- 包是真的道具：平时背在身上，可以放进车的后备箱（跟着车走），也可以丢在原地。
+-- 食材就装在这个包里：包不在身边，收不了也烤不了。
+
+local bagEntity = nil      -- 包这个道具
+local bagVehicle = nil     -- 装在哪辆车里
+local bagPed = nil         -- 挂在哪个角色身上
 
 local function bagCapacity()
   local n = tonumber(cfgGet("bag", "capacity", "8")) or 8
@@ -203,47 +209,134 @@ local function bagCount()
   return n
 end
 
-local function clearBag()
-  for _, obj in ipairs(bagObjects) do
-    pcall(vh.native, "ENTITY::DETACH_ENTITY", obj, true, true)
-    vh.delete_entity(obj)
-  end
-  bagObjects = {}
+local function bagCarried()
+  return bagEntity ~= nil and bagVehicle == nil and bagPed == me()
 end
 
--- 把包挂到背上；玩家换了角色（重生、换主角）就重挂
-local function ensureBag()
-  if not bagVisible() then
-    if #bagObjects > 0 then clearBag() end
+-- 包现在在世界里的位置
+local function bagPos()
+  if bagEntity then
+    local p = vh.native("ENTITY::GET_ENTITY_COORDS", bagEntity, true)
+    if p then return p end
+  end
+  return state.bag
+end
+
+-- 包在身边吗（背着，或者就在附近）
+local function bagNear(radius)
+  if bagCarried() then return true end
+  return dist(here(), bagPos()) <= (radius or 3)
+end
+
+-- 包在哪儿（给界面用）
+local function bagWhere()
+  if bagCarried() then return "背着" end
+  if bagVehicle then return "在车的后备箱里" end
+  if bagEntity then return "在地上" end
+  return "没有"
+end
+
+local function clearBag()
+  if bagEntity then
+    pcall(vh.native, "ENTITY::DETACH_ENTITY", bagEntity, true, true)
+    vh.delete_entity(bagEntity)
+  end
+  bagEntity = nil
+  bagVehicle = nil
+  bagPed = nil
+end
+
+-- 车尾（包放进后备箱的位置）：车坐标往后一点
+local function vehicleRear(veh)
+  local p = vh.native("ENTITY::GET_ENTITY_COORDS", veh, true)
+  local h = vh.native("ENTITY::GET_ENTITY_HEADING", veh) or 0.0
+  return { x = p.x - math.sin(h) * 1.4, y = p.y - math.cos(h) * 1.4, z = p.z }
+end
+
+-- 手边的车：先看开的哪辆，再看最近的
+local function nearestVehicle()
+  local v = vh.native("PED::GET_VEHICLE_PED_IS_USING", me(), false)
+  if v then return v end
+  local list = vh.nearby("vehicle", here(), 4)
+  if list and list[1] then return list[1] end
+  return nil
+end
+
+-- 把包放进车的后备箱
+local function stowBag()
+  local veh = nearestVehicle()
+  if not veh then
+    vh.notify("附近没有车")
     return
   end
-  local ped = me()
-  if bagPed == ped and #bagObjects > 0 then return end
-  clearBag()
-  bagPed = ped
+  if not bagEntity then ensureBag() end
+  if not bagEntity then return end
+  pcall(vh.native, "ENTITY::DETACH_ENTITY", bagEntity, true, true)
+  bagVehicle = veh
+  bagPed = nil
+  local p = vehicleRear(veh)
+  state.bag.stowed = true
+  state.bag.x, state.bag.y, state.bag.z = p.x, p.y, p.z
+  save()
+  logEvent("把包放进后备箱")
+  vh.notify("把包放进后备箱了")
+end
+
+-- 从后备箱把包拿回来
+local function takeBag()
+  if not bagEntity then return end
+  pcall(vh.native, "ENTITY::DETACH_ENTITY", bagEntity, true, true)
+  bagVehicle = nil
+  bagPed = me()
+  attachToBone(bagEntity, data.bag.bones, data.bag.offset)
+  state.bag.stowed = false
+  save()
+  logEvent("从后备箱拿出包")
+  vh.notify("把包拿回来了")
+end
+
+-- 生成包（第一次需要时），并按状态放在身上/车里/地上
+local function ensureBag()
+  if not bagVisible() then
+    if bagEntity then clearBag() end
+    return
+  end
+  if bagEntity then return end
   local key = vh.find_model(data.bag.model) or vh.find_model(data.bag.alt_model)
   if not key then
     logEvent("没有背包模型：" .. data.bag.model)
     return
   end
-  local obj = vh.spawn_object(key, inFront(-0.15))
+  local at = { x = state.bag.x or 0.0, y = state.bag.y or 0.0, z = state.bag.z or 0.0 }
+  if at.x == 0.0 and at.y == 0.0 and at.z == 0.0 then at = inFront(-0.15) end
+  local obj = vh.spawn_object(key, at)
   if not obj then return end
   vh.entity_owner(obj, CAMP_OWNER)
-  local bone = attachToBone(obj, data.bag.bones, data.bag.offset)
-  bagObjects[#bagObjects + 1] = obj
-  if bone then
-    logEvent("挎包挂到 " .. bone .. " 上：" .. data.bag.model)
+  bagEntity = obj
+  if state.bag.stowed then
+    bagVehicle = nil   -- 车没了就落在原地
   else
-    logEvent("没找到背骨，挎包摆在身后")
+    bagPed = me()
+    local bone = attachToBone(obj, data.bag.bones, data.bag.offset)
+    if bone then
+      logEvent("挎包挂到 " .. bone .. " 上：" .. data.bag.model)
+    else
+      logEvent("没找到背骨，挎包摆在身后")
+    end
   end
 end
 
--- 包不在身上时，每帧把它摆在身后
+-- 每帧：包跟着车走，或者跟着人走
 local function updateBag()
-  if #bagObjects == 0 then return end
-  local at = inFront(-0.15)
-  for _, obj in ipairs(bagObjects) do
-    vh.native("ENTITY::SET_ENTITY_COORDS", obj, at, false, false, false, false, 0.0)
+  if not bagEntity then return end
+  if bagVehicle then
+    local p = vehicleRear(bagVehicle)
+    vh.native("ENTITY::SET_ENTITY_COORDS", bagEntity, p, false, false, false, false, 0.0)
+    state.bag.x, state.bag.y, state.bag.z = p.x, p.y, p.z
+  elseif bagPed ~= me() then
+    -- 角色换了（重生/换主角）：重新挂上
+    bagPed = me()
+    attachToBone(bagEntity, data.bag.bones, data.bag.offset)
   end
 end
 
@@ -301,6 +394,11 @@ local function harvest()
   if not species then
     logEvent("不能吃：" .. tostring(model))
     vh.notify("这东西不能吃")
+    return
+  end
+  if not bagNear(3) then
+    logEvent("包不在身边，收不了")
+    vh.notify("包不在身上（" .. bagWhere() .. "），先去拿包")
     return
   end
   if bagCount() >= bagCapacity() then
@@ -487,6 +585,11 @@ local function cookAt(station)
     vh.notify("包里没有食材")
     return
   end
+  if not bagNear(4) then
+    logEvent("包不在灶台旁边")
+    vh.notify("包不在旁边（" .. bagWhere() .. "），先把包拿过来")
+    return
+  end
   logic.consume_one(state.items, ing)
   save()
   holdProp(def.utensil, def.seconds * 1000)
@@ -602,7 +705,8 @@ local function drawWindow()
     if r then vh.ui.label(r.note) end
     if vh.ui.button("在地图上标记") then markRegion() end
   elseif ui.page == 2 then
-    vh.ui.label("包：" .. bagCount() .. "/" .. bagCapacity() .. " 份　食材：" .. itemsLabel())
+    vh.ui.label("包（" .. bagWhere() .. "）：" .. bagCount() .. "/" .. bagCapacity() .. " 份")
+    vh.ui.label("食材：" .. itemsLabel())
     vh.ui.separator()
     if #foods == 0 then
       vh.ui.label("没有做好的菜（去灶台边烤一烤）")
@@ -811,13 +915,23 @@ vh.on_frame(function()
   local food = nearestFood(2.0)
   local station = nearestStation(2.5)
   local label
+  local action
   if food then
     label = "吃 " .. food.name
+    action = "eat"
+  elseif bagVehicle and bagNear(5) then
+    label = "从后备箱拿包"
+    action = "bagtake"
   elseif station and #(state.items or {}) > 0 then
     local ing = bestIngredient()
     label = station.def.verb .. (ing and ("（" .. ing.name .. "）") or "")
+    action = "cook"
+  elseif bagCarried() and nearestVehicle() then
+    label = "把包放进后备箱"
+    action = "bagstow"
   elseif target then
     label = "处理猎物（" .. (targetName or "猎物") .. "）"
+    action = "harvest"
   end
   if label then
     if not prompt or prompt.label ~= label then
@@ -829,11 +943,15 @@ vh.on_frame(function()
       local p = prompt
       prompt = nil
       vh.hud.clear(p.id, "prompt")
-      if food then
+      if action == "eat" then
         eatFood(food)
-      elseif station then
+      elseif action == "bagtake" then
+        takeBag()
+      elseif action == "cook" then
         cookAt(station)
-      else
+      elseif action == "bagstow" then
+        stowBag()
+      elseif action == "harvest" then
         harvest()
       end
     end
@@ -901,6 +1019,8 @@ vh.on("viceharvest.dev", function(_, v)
   if cmd == "mark" then markRegion(v.index)
   elseif cmd == "station" then placeStation(v.index)
   elseif cmd == "camp" then buildCamp()
+  elseif cmd == "bagstow" then stowBag()
+  elseif cmd == "bagon" then takeBag()
   elseif cmd == "uncamp" then removeCamp()
   elseif cmd == "cook" then
     local st = nearestStation(6)
