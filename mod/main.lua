@@ -19,7 +19,7 @@ state.sightings = state.sightings or {} -- 见过的活物
 state.bag = state.bag or { x = 0.0, y = 0.0, z = 0.0, stowed = false } -- 挎包这个实物
 
 local ui = { open = false, page = 1, region = 1, station = 1, stationInBag = 1, animal = 1 }
-local PAGES = { "动物区域", "行囊", "灶台", "营地", "发现", "日志", "设置", "诊断", "动物" }
+local PAGES = { "动物区域", "行囊", "灶台", "营地", "发现", "日志", "设置", "诊断", "动物", "关于" }
 
 local processed = {}    -- 已经处理过的尸体
 local target = nil      -- 面前那具可以扛的尸体
@@ -772,7 +772,10 @@ local function drawWindow()
     for i, r in ipairs(data.regions) do names[i] = r.name end
     ui.region = vh.ui.list("动物区域", names, ui.region)
     local r = data.regions[ui.region]
-    if r then vh.ui.label(r.note) end
+    if r then
+      vh.ui.label("可能遇到：" .. r.note)
+      vh.ui.label("标记后在地图上放一个蓝色路标，自己开车过去")
+    end
     if vh.ui.button("在地图上标记") then markRegion() end
   elseif ui.page == 2 then
     vh.ui.label("包（" .. bagWhere() .. "）：" .. bagCount() .. "/" .. bagCapacity() .. " 件")
@@ -799,7 +802,10 @@ local function drawWindow()
     for i, s in ipairs(data.stations) do names[i] = s.name end
     ui.station = vh.ui.list("灶台（摆出来 / 收进包）", names, ui.station)
     local s = data.stations[ui.station]
-    if s then vh.ui.label("靠近它：扛着猎物按 E 就" .. s.verb .. "；空手按 E 收进包") end
+    if s then
+      vh.ui.label("摆好后：扛着大型猎物走到它旁边按 E 就" .. s.verb)
+      vh.ui.label("空手走到它旁边按 E 就把它收进包里带走")
+    end
     if vh.ui.button("在面前摆一个") then placeStation(ui.station) end
     vh.ui.label("已摆 " .. tostring(#state.stations) .. " 个，包里 " .. tostring(#state.bag_stations) .. " 个")
     if #state.bag_stations > 0 then
@@ -815,6 +821,7 @@ local function drawWindow()
       end
     end
   elseif ui.page == 4 then
+    vh.ui.label("营地=火堆+露营炉+柴堆，摆着好看（做菜用「灶台」页的灶具）")
     vh.ui.label(state.camp and "营地：已支起" or "营地：还没支")
     if not state.camp and vh.ui.button("支起营地") then buildCamp() end
     if state.camp and vh.ui.button("拆掉营地") then removeCamp() end
@@ -916,12 +923,30 @@ local function drawWindow()
     end
     vh.ui.separator()
     vh.ui.label("日志：mods\\scripts\\viceharvest\\mod.log")
-  else
+  elseif ui.page == 9 then
     local names = {}
     for i, a in ipairs(data.spawnable) do names[i] = a.name end
     ui.animal = vh.ui.list("动物（选中按回车就在面前生成一只）", names, ui.animal)
     local a = data.spawnable[ui.animal]
     if a then vh.ui.label(a.model) end
+  else
+    vh.ui.label("ViceHarvest 营地  v" .. tostring(vh.mod.version))
+    vh.ui.separator()
+    vh.ui.label("GTA VI 的打猎 · 烹饪 · 进食，基于 ViceHook 的 Lua mod。")
+    vh.ui.label("不需要 ViceMenu，也不需要 VISE。")
+    vh.ui.separator()
+    vh.ui.label("怎么玩：")
+    vh.ui.label("· 打大型动物 → 走近按 E 扛起 → 走到灶台旁按 E 烤/煮")
+    vh.ui.label("· 灶台旁做好的菜 → 走近按 E 吃")
+    vh.ui.label("· 小动物走游戏自己的拾取")
+    vh.ui.separator()
+    vh.ui.label("快捷键：Ctrl+Shift+Z 开/关窗口（设置里可改）")
+    vh.ui.label("          E（手柄 A）交互；↑↓ 选择；回车确认；退格关闭")
+    vh.ui.separator()
+    vh.ui.label("仓库：github.com/mpegavi/ViceHarvest")
+    vh.ui.label("许可：GPL-3.0-or-later")
+    vh.ui.label("致谢：ViceHook（Lua API 与测试工具）、m0-mod-menu（动画参数）")
+    vh.ui.label("更新：Windows 上运行 ViceHarvest-Setup，或 ViceMenu > Mods > ViceHarvest")
   end
   vh.ui.separator()
   vh.ui.label("↑↓ 选择 · 回车 确认 · 退格 关闭")
