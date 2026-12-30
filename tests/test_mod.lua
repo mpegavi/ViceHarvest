@@ -38,6 +38,31 @@ local function spawnDeer()
   return nil
 end
 
+test("Ctrl+Shift+Z 呼出窗口", function()
+  fake.load("mod")
+  fake.key("CTRL", true)
+  fake.key("SHIFT", true)
+  fake.key("Z", true)
+  fake.frame(1)
+  local opened = false
+  for _, d in ipairs(fake.draws) do
+    if d.kind == "text" and tostring(d.text):find("ViceHarvest 营地", 1, true) then opened = true end
+  end
+  ok(opened, "窗口打开了")
+  fake.key("Z", false); fake.key("SHIFT", false); fake.key("CTRL", false)
+end)
+
+test("只按 Z 不会打开窗口", function()
+  fake.load("mod")
+  fake.key("Z", true)
+  fake.frame(1)
+  for _, d in ipairs(fake.draws) do
+    if d.kind == "text" and tostring(d.text):find("ViceHarvest 营地", 1, true) then
+      error("没按 Ctrl+Shift 也打开了")
+    end
+  end
+end)
+
 test("mod 能加载，不报错", function()
   fake.load("mod")
   ok(fake.storeTable ~= nil, "store 在")

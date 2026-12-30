@@ -102,6 +102,9 @@ data.hold = {
   cook = "prop_am_spatula_01a",
 }
 
+-- 呼出窗口的快捷键预设（第一个是默认）。写进 config.ini 的 [keys] window。
+data.hotkey_presets = { "ctrl+shift+z", "ctrl+shift+h", "ctrl+alt+z", "f12", "f13" }
+
 -- 道具挂到手上的位置微调（在游戏里按手感改）。
 data.hand_offset = {
   pos = { x = 0.0, y = 0.0, z = 0.0 },

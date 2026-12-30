@@ -1,5 +1,21 @@
 # 更新记录
 
+## 0.1.2
+
+- 呼出窗口的快捷键可换，默认 **Ctrl+Shift+Z**（游戏内「设置」页或 config.ini 的 `[keys] window`）
+- Windows 设置与升级工具改用 Rust（egui）原生界面：单个 `viceharvest-setup.exe`，没有任何命令行窗口
+  - 设置里可以改快捷键、扫描半径、地图动物点、HUD、写日志、爆头品质
+  - 升级 ViceHarvest 自己、升级 ViceHook 运行环境
+  - 自动探测 `%LOCALAPPDATA%` 下常见加载器的 mods 文件夹，也可以浏览选择
+
+## 0.1.1
+
+- 新增 Windows 设置与升级工具 `launcher/ViceHarvest-Setup`（PowerShell + WinForms，免安装）
+  - 改 mod 设置（写 `config.ini`，和游戏内「设置」页同一个文件）
+  - 从 GitHub Releases 升级 ViceHarvest 自己（保留 `store.json` / `config.ini` / `mod.log`）
+  - 从 GitHub Releases 升级 ViceHook 运行环境（`ViceHook.dll` + `ViceLua.asi`，缺菜单时补 `ViceMenu.asi`，旧文件备份到 `ViceHook-backup-*`）
+- CI 增加 launcher 的 PowerShell 语法检查，Release 里附带 `ViceHarvest-Setup.zip`
+
 ## 0.1.0
 
 第一个可测试版本。

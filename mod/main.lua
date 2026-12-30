@@ -40,6 +40,28 @@ local function cfgSet(section, key, value)
   if vh.has("config") then vh.config.set(section, key, value) end
 end
 
+-- 快捷键："ctrl+shift+z" 这种写法。修饰键要按着，最后那个键要刚按下。
+local function parseCombo(str)
+  local mods, key = {}, nil
+  for part in tostring(str or ""):lower():gmatch("[^+]+") do
+    part = part:match("^%s*(.-)%s*$")
+    if part == "ctrl" or part == "control" then mods.ctrl = true
+    elseif part == "shift" then mods.shift = true
+    elseif part == "alt" then mods.alt = true
+    elseif part ~= "" then key = part:upper() end
+  end
+  return mods, key
+end
+
+local function comboPressed(combo)
+  local mods, key = parseCombo(combo)
+  if not key then return false end
+  if mods.ctrl and not vh.key_down("CTRL") then return false end
+  if mods.shift and not vh.key_down("SHIFT") then return false end
+  if mods.alt and not vh.key_down("ALT") then return false end
+  return vh.key_pressed(key)
+end
+
 local function logEvent(text)
   local line = os.date("%H:%M:%S") .. "  " .. tostring(text)
   logLines[#logLines + 1] = line
@@ -499,6 +521,13 @@ local function drawWindow()
     vh.ui.label("设置（存在 config.ini，删掉它就恢复默认）")
     vh.ui.separator()
 
+    local presets = data.hotkey_presets
+    local curKey = cfgGet("keys", "window", presets[1])
+    local keyPick = 1
+    for i, k in ipairs(presets) do if k == curKey then keyPick = i end end
+    local chosenKey = vh.ui.list("呼出窗口的快捷键", presets, keyPick)
+    if presets[chosenKey] ~= curKey then cfgSet("keys", "window", presets[chosenKey]) end
+
     local radii = { 60, 120, 200 }
     local radiusNames = { "60 米", "120 米", "200 米" }
     local cur = cfgGet("scan", "radius", 120)
@@ -528,8 +557,9 @@ local function drawWindow()
 
     vh.ui.separator()
     vh.ui.label("版本 " .. tostring(vh.mod.version))
-    vh.ui.label("更新：ViceMenu > Mods > ViceHarvest > 检查新版本")
+    vh.ui.label("更新：Windows 上运行 ViceHarvest-Setup，或 ViceMenu > Mods > ViceHarvest > 检查新版本")
     if vh.ui.button("恢复默认设置") then
+      cfgSet("keys", "window", data.hotkey_presets[1])
       cfgSet("scan", "radius", 120)
       cfgSet("map", "animal_points", true)
       cfgSet("hud", "status", true)
@@ -558,6 +588,9 @@ end
 
 vh.on_frame(function()
   updateHeld()
+
+  -- 呼出窗口的快捷键（默认 Ctrl+Shift+Z，可在设置里换）
+  if comboPressed(cfgGet("keys", "window", data.hotkey_presets[1])) then toggle() end
 
   -- 猎物提示
   if target then
@@ -610,14 +643,12 @@ end)
 vh.every(300, scanForCarcass)
 vh.every(2000, scanForAnimals)
 
-vh.hotkey("F12", toggle)
-vh.hotkey("F13", toggle)
 
 -- 装了 ViceMenu 的话，菜单里也有一个入口
 if vh.has("page") then
   local page = vh.page("ViceHarvest")
   page:action("打开营地窗口", toggle)
-  page:info("F12 也能打开")
+  page:info("快捷键默认 Ctrl+Shift+Z（可在设置里改）")
 end
 
 vh.on_unload(function()

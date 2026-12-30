@@ -22,14 +22,14 @@ GTA VI 的「打猎 → 烹饪 → 进食」mod，基于 **ViceHook** 的 Lua mo
 
 ## 使用
 
-- **F12 / F13**（或 ViceMenu > Lua mods > ViceHarvest）打开「ViceHarvest 营地」窗口：
+- **Ctrl+Shift+Z**（默认，可在「设置」页或 `viceharvest-setup.exe` 里换成别的；装了 ViceMenu 的话 Lua mods > ViceHarvest 里也有入口）打开「ViceHarvest 营地」窗口：
   - **动物区域**：选一个生态区，点「在地图上标记」→ 地图上放一个路标（只放路标，不会传送）
   - **行囊**：看食材、选菜、点「吃下」
   - **烹饪**：选配方、点「烹饪」（需要先在营地 6 米内）
   - **营地**：支起营地 / 拆掉营地
   - **发现**：见过的动物（物种、数量、离你多远），可一键清空
   - **日志**：看最近的记录（同一份内容也在 `mod.log` 和 `ViceHook.log` 里）
-  - **设置**：扫描半径、地图动物点、HUD 状态、写 mod.log、爆头加品质，以及「恢复默认」
+  - **设置**：呼出快捷键、扫描半径、地图动物点、HUD 状态、写 mod.log、爆头加品质，以及「恢复默认」
 - 走近**打死的动物**（12 米内）会出现游戏原生提示「处理猎物（鹿肉）」→ 按提示键收取。
 - 烹饪时手里会拿**锅铲**（`prop_am_spatula_01a`），吃饭时手里会拿**做好的那道菜**（烤肉→三明治、炭火大餐→汉堡、鳄鱼杂炖→碗），吃完自动收走。
 - 左上角显示当前目标和营地状态。
@@ -64,6 +64,7 @@ GTA VI 的「打猎 → 烹饪 → 进食」mod，基于 **ViceHook** 的 Lua mo
 
 | 项 | 默认 | 说明 |
 |---|---|---|
+| `[keys] window` | `ctrl+shift+z` | 呼出窗口的快捷键。可写 `ctrl+shift+z`、`ctrl+shift+h`、`ctrl+alt+z`、`f12`、`f13` 等组合（修饰键 `ctrl` / `shift` / `alt` + 一个键名） |
 | `[scan] radius` | `120` | 动物扫描半径（60 / 120 / 200 米） |
 | `[map] animal_points` | `1` | 地图上给每个见过的物种放一个橙点 |
 | `[hud] status` | `1` | 左上角状态文字 |
@@ -74,10 +75,21 @@ GTA VI 的「打猎 → 烹饪 → 进食」mod，基于 **ViceHook** 的 Lua mo
 
 ## 升级
 
-- **游戏里**：ViceMenu > **Mods** > **ViceHarvest** > **检查新版本**。`manifest.ini` 里写了 `repo = mpegavi/ViceHarvest`，
-  ViceHook 会去 GitHub 看这个仓库的最新 Release，然后装它。
+- **Windows 设置与升级工具 `viceharvest-setup.exe`**（从 Releases 下，单个 exe，直接双击，没有命令行窗口）：
+  - 选 mods 文件夹（自动探测 `%LOCALAPPDATA%` 下常见加载器的 mods，也可以浏览）
+  - 改所有设置（写 `config.ini`，和游戏内「设置」页是同一个文件）
+  - **检查更新 / 升级 ViceHarvest**（从 GitHub Releases 下载 zip 覆盖 mod 文件，保留 `store.json` / `config.ini` / `mod.log`）
+  - **升级 ViceHook 运行环境**（`ViceHook.dll` + `ViceLua.asi`，没有菜单时补 `ViceMenu.asi`；旧文件备份到 `ViceHook-backup-*`）
+- **游戏里**（装了 ViceMenu）：ViceMenu > **Mods** > **ViceHarvest** > **检查新版本**。`manifest.ini` 里写了 `repo = mpegavi/ViceHarvest`。
 - **手动**：从 Releases 下 `viceharvest-<版本>.zip`，解压到加载器的 `mods` 文件夹（或用 ViceHook 的 `install.bat -Mod <zip>`）。
-  zip 里是 `scripts/viceharvest/...`，和安装后的目录一样；你的 `store.json` / `config.ini` / `mod.log` 不会被覆盖。
+
+工具源码在 `launcher/`（Rust + egui/eframe）。在 Windows 上自己编译：
+
+```
+cargo build --release --manifest-path launcher/Cargo.toml
+```
+
+产物是 `launcher/target/release/viceharvest-setup.exe`。
 
 ## 发布（维护者）
 
@@ -85,7 +97,8 @@ GTA VI 的「打猎 → 烹饪 → 进食」mod，基于 **ViceHook** 的 Lua mo
 sh tools/package.sh          # 跑测试，然后打包 dist/viceharvest-<版本>.zip
 ```
 
-推一个 `v0.1.1` 这样的 tag，GitHub Actions（`.github/workflows/release.yml`）就会在 Ubuntu 上跑测试、打包，并把 zip 挂到 Release 上。
+推一个 `v0.1.2` 这样的 tag（或在 Actions 里手动触发 workflow 并填 tag），GitHub Actions（`.github/workflows/release.yml`）会：
+Ubuntu 跑 Lua 测试并打包 mod zip；Windows 编译 `viceharvest-setup.exe`；最后一起挂到 Release 上。
 
 ## 地图上的标记
 
@@ -96,7 +109,7 @@ sh tools/package.sh          # 跑测试，然后打包 dist/viceharvest-<版本
 | 区域路标 | 蓝色 waypoint | 你在「动物区域」页选的那块地 |
 | 动物点 | 橙色 objective | **每个物种一个点**（不是每只动物一个），位置是最近一次看到它的地方 |
 
-- 扫描范围 120 米，每 2 秒一次；同一个物种 40 米内算同一只，所以计数是"附近几只"
+- 扫描范围 120 米（`[scan] radius` 可调），每 2 秒一次；同一个物种 40 米内算同一只，所以计数是"附近几只"
 - 地图上**不显示物种名**：游戏的路标文字只认它自己的文字标签（`vh.marker_name` 传的是标签键），所以名字列在「发现」页和左上角 HUD（"附近见过：鹿肉 84 米"）
 
 ## 日志

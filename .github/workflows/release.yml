@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '要发布的 tag（例如 v0.1.0）'
+        description: '要发布的 tag（例如 v0.1.2）'
         required: true
         type: string
 
@@ -15,32 +15,55 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  mod:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-
       - name: Install Lua 5.4
         run: |
           sudo apt-get update
           sudo apt-get install -y lua5.4
-
       - name: Run the offline tests
         run: lua5.4 tools/test.lua
-
       - name: Package the mod
         run: sh tools/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-zip
+          path: dist/*.zip
 
+  launcher:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the Windows launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-exe
+          path: launcher/target/release/viceharvest-setup.exe
+
+  release:
+    needs: [mod, launcher]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          files: dist/*.zip
+          files: dist/*
           generate_release_notes: true
           body: |
-            把 `viceharvest-<版本>.zip` 解压到游戏加载器的 `mods` 文件夹（或用 `install.bat -Mod`）。
+            - `viceharvest-<版本>.zip`：mod 本体，解压到加载器的 `mods` 文件夹（或用 `install.bat -Mod`）
+            - `viceharvest-setup.exe`：Windows 设置与升级工具（改设置、升级 mod 和 ViceHook）
 
-            游戏里升级：ViceMenu > Mods > ViceHarvest > 检查新版本。
+            游戏里升级：ViceMenu > Mods > ViceHarvest > 检查新版本；或者用 `viceharvest-setup.exe`。
